@@ -244,6 +244,16 @@ pub fn default_firmware_id() -> String {
 }
 
 /// The ids whose package is on disk (a `.fwsc` in the firmware dir).
+/// Delete a locally cached firmware package. Returns true if removed.
+pub fn remove_firmware(id: &str) -> Result<bool, String> {
+    let p = firmware_dir().join(format!("{id}.fwsc"));
+    if !p.exists() {
+        return Ok(false);
+    }
+    std::fs::remove_file(&p).map_err(|e| format!("remove {}: {e}", p.display()))?;
+    Ok(true)
+}
+
 pub fn local_firmwares() -> Vec<String> {
     let Ok(d) = fs::read_dir(firmware_dir()) else {
         return Vec::new();

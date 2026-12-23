@@ -342,12 +342,23 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
                     }
                     std::process::exit(0);
                 }
-                let (name, path) = catalog_pick(cat, &want).unwrap_or_else(|e| {
-                    eprintln!("error: {e}");
-                    std::process::exit(2);
-                });
-                o.fwsc = Some(path);
-                o.name = name;
+                match catalog_pick(cat, &want) {
+                    Ok((name, path)) => {
+                        o.fwsc = Some(path);
+                        o.name = name;
+                    }
+                    Err(e) => {
+                        eprintln!("firmware: {e}; falling back to default");
+                        let def = firmware::default_firmware_id();
+                        if let Ok((name, path)) = firmware::ensure_firmware(&def) {
+                            o.fwsc = Some(path);
+                            o.name = name;
+                        } else {
+                            eprintln!("error: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
             }
             "--fw-sync" => {
                 o.fw_sync = Some(a.get(i + 1).cloned());
@@ -2842,6 +2853,28 @@ fn main() {
                                         firmware::save_favorites(&new_favs);
                                     }
                                 }
+                                3 => {
+                                    // Y: remove local firmware package
+                                    if let Some(id) = m.sel_id() {
+                                        match firmware::remove_firmware(&id) {
+                                            Ok(true) => notify(
+                                                format!("removed {id} (reopen menu to refresh)"),
+                                                &mut note,
+                                                &mut note_at,
+                                            ),
+                                            Ok(false) => notify(
+                                                format!("{id} not installed"),
+                                                &mut note,
+                                                &mut note_at,
+                                            ),
+                                            Err(e) => notify(
+                                                format!("remove failed: {e}"),
+                                                &mut note,
+                                                &mut note_at,
+                                            ),
+                                        }
+                                    }
+                                }
                                 _ => {}
                             },
                             gamepad::PadEvent::Action(Action::Enc { enc, clicks }) => {
@@ -2853,7 +2886,12 @@ fn main() {
                             gamepad::PadEvent::Action(_) => {}
                             gamepad::PadEvent::Note(_) => {}
                             gamepad::PadEvent::Firmware(_) => {}
-                            gamepad::PadEvent::NextTheme => {}
+                            gamepad::PadEvent::NextTheme => {
+                                theme_idx = (theme_idx + 1) % panel::THEMES.len();
+                                let (_, name, _) = panel::THEMES[theme_idx];
+                                theme = &panel::THEMES[theme_idx].2;
+                                notify(format!("theme: {name}"), &mut note, &mut note_at);
+                            }
                         }
                     }
                 } else {
@@ -3071,24 +3109,39 @@ fn main() {
                 last_y = my;
             }
             if let Some((_, dy)) = win.get_scroll_wheel() {
-                match panel::hit(mx, my) {
-                    Some(Ctl::Enc(i)) => {
-                        scroll_acc[i] += dy;
-                        while scroll_acc[i] >= 1.0 {
-                            scroll_acc[i] -= 1.0;
-                            turn(i, 1, &mut enc_clicks, &mut turning);
-                        }
-                        while scroll_acc[i] <= -1.0 {
-                            scroll_acc[i] += 1.0;
-                            turn(i, -1, &mut enc_clicks, &mut turning);
+                if menu_open {
+                    if let Some(ref mut m) = fw_menu {
+                        let step = if dy > 0.0 {
+                            -1
+                        } else if dy < 0.0 {
+                            1
+                        } else {
+                            0
+                        };
+                        if step != 0 {
+                            m.move_sel(step, 12);
                         }
                     }
-                    Some(Ctl::Pot) => {
-                        pot = (pot as f32 + dy * 24.0).clamp(0.0, 1023.0) as u16;
-                        turning[7] = 10;
-                        let _ = tx.send(Action::Adc { ch: 4, value: pot });
+                } else {
+                    match panel::hit(mx, my) {
+                        Some(Ctl::Enc(i)) => {
+                            scroll_acc[i] += dy;
+                            while scroll_acc[i] >= 1.0 {
+                                scroll_acc[i] -= 1.0;
+                                turn(i, 1, &mut enc_clicks, &mut turning);
+                            }
+                            while scroll_acc[i] <= -1.0 {
+                                scroll_acc[i] += 1.0;
+                                turn(i, -1, &mut enc_clicks, &mut turning);
+                            }
+                        }
+                        Some(Ctl::Pot) => {
+                            pot = (pot as f32 + dy * 24.0).clamp(0.0, 1023.0) as u16;
+                            turning[7] = 10;
+                            let _ = tx.send(Action::Adc { ch: 4, value: pot });
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
@@ -3243,6 +3296,25 @@ fn main() {
                         }
                         menu_open = false;
                         fw_menu = None;
+                    }
+                }
+                Key::Delete if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        if let Some(id) = m.sel_id() {
+                            match firmware::remove_firmware(&id) {
+                                Ok(true) => notify(
+                                    format!("removed {id} (reopen menu to refresh)"),
+                                    &mut note,
+                                    &mut note_at,
+                                ),
+                                Ok(false) => {
+                                    notify(format!("{id} not installed"), &mut note, &mut note_at)
+                                }
+                                Err(e) => {
+                                    notify(format!("remove failed: {e}"), &mut note, &mut note_at)
+                                }
+                            }
+                        }
                     }
                 }
                 Key::Escape if menu_open => {

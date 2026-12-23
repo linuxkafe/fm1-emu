@@ -1151,7 +1151,7 @@ pub fn draw_fw_menu(buf: &mut [u32], rows: &[&str], sel: usize, top: usize, filt
         }
     }
     // border & title
-    let title = "SELECT FIRMWARE  (A: boot  X: star favorite  Start/Esc: close)";
+    let title = "SELECT FIRMWARE  (A: boot  X: star  Y/Del: remove  B/Esc: close)";
     text(buf, (mx + 20) as f32, (my + 20) as f32, title, 2, 0x3a86ff);
     if !filter.is_empty() {
         text(
