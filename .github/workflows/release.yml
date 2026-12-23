@@ -109,6 +109,9 @@ jobs:
         run: tools/package_plugin.sh
 
       - name: fm1-live and fm1-emu
+        env:
+          FM1_GIT: ${{ github.sha }}
+          FM1_GIT_DATE: ${{ github.event.head_commit.timestamp }}
         run: |
           cargo build --release --locked -p fm1-live -p fm1-emu --target aarch64-apple-darwin --target x86_64-apple-darwin
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -174,6 +177,9 @@ jobs:
 
       - name: fm1-live and fm1-emu
         shell: bash
+        env:
+          FM1_GIT: ${{ github.sha }}
+          FM1_GIT_DATE: ${{ github.event.head_commit.timestamp }}
         run: |
           cargo build --release --locked -p fm1-live -p fm1-emu
           target/release/fm1-live --version
@@ -207,6 +213,9 @@ jobs:
           sudo apt-get install -y -qq libasound2-dev libx11-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev pkg-config
 
       - name: fm1-live and fm1-emu
+        env:
+          FM1_GIT: ${{ github.sha }}
+          FM1_GIT_DATE: ${{ github.event.head_commit.timestamp }}
         run: |
           cargo build --release --locked -p fm1-live -p fm1-emu
           target/release/fm1-live --version
