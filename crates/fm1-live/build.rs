@@ -15,11 +15,7 @@ fn main() {
         println!("cargo:warning=share/fm1-icon.png not found; building without an embedded icon");
         // Write a dummy empty icon so include! doesn't fail
         let out_dir = env::var("OUT_DIR").unwrap();
-        fs::write(
-            Path::new(&out_dir).join("icon_data.rs"),
-            "&[]",
-        )
-        .ok();
+        fs::write(Path::new(&out_dir).join("icon_data.rs"), "&[]").ok();
         return;
     }
     let out_dir = env::var("OUT_DIR").unwrap();
