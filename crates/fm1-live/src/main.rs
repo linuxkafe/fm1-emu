@@ -342,6 +342,26 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
                     }
                     std::process::exit(0);
                 }
+                if want == "add" {
+                    // add an external firmware from thehub.com
+                    let id = match a.get(i + 1) {
+                        Some(id) => id.clone(),
+                        None => {
+                            eprintln!("usage: --fw add <id>");
+                            return None;
+                        }
+                    };
+                    match firmware::install_external(&id) {
+                        Ok((name, path)) => {
+                            println!("installed {id}: {name} -> {path}");
+                        }
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    std::process::exit(0);
+                }
                 match catalog_pick(cat, &want) {
                     Ok((name, path)) => {
                         o.fwsc = Some(path);
@@ -3156,6 +3176,26 @@ fn main() {
             grab = None;
         }
         was_pressed = pressed;
+
+        // ---- trackpad/right-mouse navigation in firmware menu
+        let mouse_on_menu = {
+            let (menx, menty, menw, menh) = panel::fw_menu_region();
+            pos.map_or(false, |(x, y)| {
+                let (x, y) = (x as usize, y as usize);
+                menu_open && x >= menx && x < menx + menw && y >= menty && y < menty + menh
+            })
+        };
+        if mouse_on_menu && !pressed && grab.is_none() {
+            // trackpad vertical movement = menu navigation
+            if let Some((mx, my)) = pos {
+                let step = (last_y - my) as i32 / 60; // ~60px per row
+                if step != 0 {
+                    if let Some(ref mut m) = fw_menu {
+                        m.move_sel(step, 12);
+                    }
+                }
+            }
+        }
 
         // ---- MIDI learn: right-click a control, then move or press one of the controller's
         let right = win.get_mouse_down(MouseButton::Right);

@@ -317,6 +317,23 @@ pub fn save_favorites(favs: &[String]) {
     }
 }
 
+/// Add an external firmware from thehub.com by id (e.g., "infekted").
+/// Returns the path where it was saved.
+pub fn install_external(id: &str) -> Result<(String, String), String> {
+    let name = id.to_string(); // external firmwares get name = id
+    let ver = "external".to_string();
+    let url = format!("https://thefirmwarehub.com/fw/{id}/{id}.fwsc");
+    let path = firmware_dir().join(format!("{id}.fwsc"));
+    if path.exists() {
+        return Ok((id.to_string(), path.display().to_string()));
+    }
+    eprintln!("firmware {id}: downloading from {url}");
+    download(&url, &path).map_err(|e| format!("{id}: {e}"))?;
+    eprintln!("firmware {id}: saved to {}", path.display());
+    let label = format!("{name} {ver}");
+    Ok((id.to_string(), path.display().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

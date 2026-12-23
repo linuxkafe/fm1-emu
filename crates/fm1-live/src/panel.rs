@@ -1134,6 +1134,11 @@ mod tests {
     }
 }
 
+/// The firmware menu overlay's bounding rectangle (x, y, w, h) in panel pixels.
+pub fn fw_menu_region() -> (usize, usize, usize, usize) {
+    (240usize, 130usize, 800usize, 560usize)
+}
+
 /// Firmware menu overlay: rows with star (favorite), "running", "cloud" marks.
 pub fn draw_fw_menu(buf: &mut [u32], rows: &[&str], sel: usize, top: usize, filter: &str) {
     const MW: usize = 800;

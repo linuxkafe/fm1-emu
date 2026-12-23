@@ -33,6 +33,11 @@ pub struct Pad {
     dead: f32,
     speed: f32,
     fine_speed: f32,
+    /// FM1_PAD_ABSOLUTE=1: stick position maps directly to knob position (0.0=mid -> 1023)
+    absolute_mode: bool,
+    /// Absolute knob positions (0..1023) set by the sticks when absolute_mode
+    left_pot_abs: f32,
+    right_pot_abs: f32,
 }
 
 /// The stick's dead zone (0..1) and knob-clicks-per-second at full deflection. Tunable without a
@@ -92,6 +97,10 @@ impl Pad {
             dead: pad_tuning().0,
             speed: pad_tuning().1,
             fine_speed: pad_tuning().2,
+            // FM1_PAD_ABSOLUTE=1: stick position maps directly to knob position
+            absolute_mode: std::env::var("FM1_PAD_ABSOLUTE").map(|v| v == "1").unwrap_or(false),
+            left_pot_abs: 512.0,  // start at center (mid = 512)
+            right_pot_abs: 512.0,
         })
     }
 
@@ -152,6 +161,23 @@ impl Pad {
     }
 
     fn emit_turn(&mut self, slot: usize, val: f32, enc: u8, rate: f32, out: &mut Vec<PadEvent>) {
+        // In absolute mode, stick position maps directly to pot position (0.0=mid -> 1023)
+        // val ranges from -1.0 to 1.0 (dead-zone removed)
+        if self.absolute_mode {
+            // Map -1.0..1.0 -> 0..1023, with 0 (center) at 512
+            // but we use the stick position directly as pot value
+            let pot_val = ((val + 1.0) * 511.5).clamp(0.0, 1023.0) as u16;
+            if slot == 0 {
+                self.left_pot_abs = pot_val as f32;
+            } else {
+                self.right_pot_abs = pot_val as f32;
+            }
+            // Emit pot event for the selected knob
+            let pot = if slot == 0 { self.left_pot_abs } else { self.right_pot_abs };
+            let pot_ch = if slot == 0 { 4 } else { 5 }; // ADC channels for pots
+            out.push(PadEvent::Action(Action::Adc { ch: pot_ch, value: pot as u16 }));
+            return;
+        }
         self.acc[slot] += val * rate;
         let clicks = self.acc[slot].trunc() as i32;
         if clicks != 0 {
