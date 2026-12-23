@@ -43,11 +43,13 @@ use panel::{Ctl, ENCS, H, W};
 
 #[path = "../../fm1-emu/src/buildinfo.rs"]
 mod buildinfo;
+mod chord;
 mod ctl;
 #[cfg(windows)]
 mod exclusive;
 mod firmware;
 mod fit;
+mod fwm;
 #[cfg(target_os = "linux")]
 mod gamepad;
 mod labels;
@@ -2367,15 +2369,11 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(2);
     }
-    let theme = panel::Theme::try_by_name(&o.theme).unwrap_or_else(|| {
-        let names: Vec<&str> = panel::THEMES.iter().map(|(n, _, _)| *n).collect();
-        eprintln!(
-            "error: unknown --theme {:?}; available: {}",
-            o.theme,
-            names.join(", ")
-        );
-        std::process::exit(2);
-    });
+    let theme_idx = panel::THEMES
+        .iter()
+        .position(|(n, _, _)| *n == o.theme)
+        .unwrap_or(0);
+    let mut theme = &panel::THEMES[theme_idx].2;
     if let Some(ms) = o.shot {
         return shot(&o, ms, theme);
     }
@@ -2683,6 +2681,13 @@ fn main() {
         }
     };
     win.set_target_fps(60);
+    #[cfg(target_os = "linux")]
+    {
+        let icon_words: &[u64] = include!(concat!(env!("OUT_DIR"), "/icon_data.rs"));
+        if !icon_words.is_empty() {
+            let _ = minifb::Icon::try_from(icon_words).map(|i| win.set_icon(i));
+        }
+    }
     if let Some((x, y)) = at {
         if !borderless {
             win.set_position(x, y);
@@ -2713,7 +2718,7 @@ fn main() {
         *note_at = Instant::now();
     }
     notify(
-        "tap FW NEXT to switch firmware, NEW to open another instance, REC to record WAV".into(),
+        "Start opens firmware menu, D-pad navigates, A/Enter runs, X toggles favorite, Back = prev FW, F3 records WAV, Esc quits".into(),
         &mut note,
         &mut note_at,
     );
@@ -2744,6 +2749,15 @@ fn main() {
             fw_ids.iter().position(|id| id == stem).map(|i| i as i32)
         })
         .unwrap_or(-1);
+    // theme index for R3 cycling
+    let mut theme_idx = panel::THEMES
+        .iter()
+        .position(|(n, _, _)| *n == o.theme)
+        .unwrap_or(0);
+    let mut theme = &panel::THEMES[theme_idx].2;
+    // firmware menu state
+    let mut menu_open = false;
+    let mut fw_menu: Option<fwm::FwMenu> = None;
     // every finger, its own grab and drag, read straight from the device (minifb sees only one
     // pointer). On the Deck the node needs the one-time grant (scripts/deck-touch-acl.sh).
     #[cfg(target_os = "linux")]
@@ -2754,6 +2768,21 @@ fn main() {
             eprint!("{}", t.note());
         }
     }
+    // chord hold: single-pointer multi-key latching when raw multitouch unavailable
+    let chord_hold = std::env::var("FM1_CHORD_HOLD")
+        .ok()
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(255); // 255 = auto
+    let hold_ms = std::env::var("FM1_HOLD_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1200);
+    let chord_enabled = match chord_hold {
+        0 => false,
+        1 => true,
+        _ => touch.is_none(), // auto: on when raw multitouch is unavailable
+    };
+    let mut chord = chord::Chord::new(chord_enabled);
     #[cfg(target_os = "linux")]
     struct Finger {
         id: i32,
@@ -2781,61 +2810,113 @@ fn main() {
             pad_events.clear();
             p.poll(&mut pad_events);
             for ev in pad_events.drain(..) {
-                match ev {
-                    gamepad::PadEvent::Action(a) => match a {
-                        Action::Enc { enc, clicks } => {
-                            if let Some(i) = ENCS.iter().position(|e| e.1 == enc) {
-                                turn(i, clicks, &mut enc_clicks, &mut turning);
-                            } else {
-                                let _ = tx.send(Action::Enc { enc, clicks });
-                            }
-                        }
-                        Action::Key { id, down: pressed } => {
-                            let _ = tx.send(Action::Key { id, down: pressed });
-                            if (id as usize) < down.len() {
-                                down[id as usize] = pressed;
-                            }
-                        }
-                        Action::Adc { ch, value } => {
-                            if ch == 4 {
-                                pot = value;
-                                turning[7] = 10;
-                            }
-                            let _ = tx.send(Action::Adc { ch, value });
-                        }
-                        _ => {
-                            let _ = tx.send(a);
-                        }
-                    },
-                    gamepad::PadEvent::Firmware(delta) => {
-                        if !fw_ids.is_empty() {
-                            let n = fw_ids.len() as i32;
-                            fw_idx = if fw_idx < 0 {
-                                if delta > 0 {
-                                    0
-                                } else {
-                                    n - 1
+                // when the firmware menu is open, route gamepad input to the menu
+                if menu_open {
+                    if let Some(ref mut m) = fw_menu {
+                        match ev {
+                            gamepad::PadEvent::Action(Action::Key { id, down: true }) => match id {
+                                9 => {
+                                    // Start: select
+                                    if let Some(id) = m.sel_id() {
+                                        let now: Vec<String> = std::env::args().skip(1).collect();
+                                        let mut args = carried_over(&now);
+                                        args.push("--fw".into());
+                                        args.push(id.to_string());
+                                        eprintln!("gamepad: switching firmware -> {id}");
+                                        next = Some(args);
+                                    }
                                 }
-                            } else {
-                                (fw_idx + delta).rem_euclid(n)
-                            };
-                            let id = fw_ids[fw_idx as usize].clone();
-                            let now: Vec<String> = std::env::args().skip(1).collect();
-                            let mut args = carried_over(&now);
-                            args.push("--fw".into());
-                            args.push(id.clone());
-                            eprintln!("gamepad: switching firmware -> {id}");
-                            next = Some(args);
-                        } else {
-                            notify(
-                                "no firmware catalog found for switching (use --fw sync)".into(),
-                                &mut note,
-                                &mut note_at,
-                            );
+                                8 | 1 => {
+                                    // Back or B: close
+                                    menu_open = false;
+                                    fw_menu = None;
+                                }
+                                2 => {
+                                    // X: toggle favorite
+                                    if let Some(new_favs) = m.toggle_fav() {
+                                        firmware::save_favorites(&new_favs);
+                                    }
+                                }
+                                _ => {}
+                            },
+                            gamepad::PadEvent::Action(Action::Enc { enc, clicks }) => {
+                                if let Some(i) = ENCS.iter().position(|e| e.1 == enc) {
+                                    // D-pad on hat 6 (LEFT/RIGHT knob) -> up/down
+                                    m.move_sel(-clicks, 12);
+                                }
+                            }
+                            gamepad::PadEvent::Action(_) => {}
+                            gamepad::PadEvent::Note(_) => {}
+                            gamepad::PadEvent::Firmware(_) => {}
+                            gamepad::PadEvent::NextTheme => {}
                         }
                     }
-                    gamepad::PadEvent::Note(s) => {
-                        notify(s, &mut note, &mut note_at);
+                } else {
+                    // normal synth control
+                    match ev {
+                        gamepad::PadEvent::Action(a) => match a {
+                            Action::Enc { enc, clicks } => {
+                                if let Some(i) = ENCS.iter().position(|e| e.1 == enc) {
+                                    turn(i, clicks, &mut enc_clicks, &mut turning);
+                                } else {
+                                    let _ = tx.send(Action::Enc { enc, clicks });
+                                }
+                            }
+                            Action::Key { id, down: pressed } => {
+                                let _ = tx.send(Action::Key { id, down: pressed });
+                                if (id as usize) < down.len() {
+                                    down[id as usize] = pressed;
+                                }
+                            }
+                            Action::Adc { ch, value } => {
+                                if ch == 4 {
+                                    pot = value;
+                                    turning[7] = 10;
+                                }
+                                let _ = tx.send(Action::Adc { ch, value });
+                            }
+                            _ => {
+                                let _ = tx.send(a);
+                            }
+                        },
+                        gamepad::PadEvent::Firmware(delta) => {
+                            // Back (btn 8) -> prev firmware (when menu closed)
+                            if !fw_ids.is_empty() {
+                                let n = fw_ids.len() as i32;
+                                fw_idx = if fw_idx < 0 {
+                                    if delta > 0 {
+                                        0
+                                    } else {
+                                        n - 1
+                                    }
+                                } else {
+                                    (fw_idx + delta).rem_euclid(n)
+                                };
+                                let id = fw_ids[fw_idx as usize].clone();
+                                let now: Vec<String> = std::env::args().skip(1).collect();
+                                let mut args = carried_over(&now);
+                                args.push("--fw".into());
+                                args.push(id.clone());
+                                eprintln!("gamepad: switching firmware -> {id}");
+                                next = Some(args);
+                            } else {
+                                notify(
+                                    "no firmware catalog found for switching (use --fw sync)"
+                                        .into(),
+                                    &mut note,
+                                    &mut note_at,
+                                );
+                            }
+                        }
+                        gamepad::PadEvent::NextTheme => {
+                            theme_idx = (theme_idx + 1) % panel::THEMES.len();
+                            let (_, name, _) = panel::THEMES[theme_idx];
+                            theme = &panel::THEMES[theme_idx].2;
+                            notify(format!("theme: {name}"), &mut note, &mut note_at);
+                        }
+                        gamepad::PadEvent::Note(s) => {
+                            notify(s, &mut note, &mut note_at);
+                        }
                     }
                 }
             }
@@ -2936,6 +3017,13 @@ fn main() {
                 drag_acc = 0.0;
                 if let Some(Ctl::Key(k)) = grab {
                     mouse_vel = panel::key_vel(k, my);
+                    let rel = chord.down(k as usize);
+                    for k in rel {
+                        let _ = tx.send(Action::Key {
+                            id: k as u8,
+                            down: false,
+                        });
+                    }
                 }
             } else if pressed {
                 match grab {
@@ -2947,6 +3035,7 @@ fn main() {
                             if k != k0 {
                                 grab = Some(Ctl::Key(k));
                                 mouse_vel = v;
+                                chord.glide(k as usize);
                             } else if v.abs_diff(mouse_vel) >= 4 {
                                 mouse_vel = v;
                                 let _ = tx.send(Action::Pressure { id: k, vel: v });
@@ -2999,6 +3088,13 @@ fn main() {
             }
         }
         if !pressed {
+            let rel = chord.up(Instant::now());
+            for k in rel {
+                let _ = tx.send(Action::Key {
+                    id: k as u8,
+                    down: false,
+                });
+            }
             grab = None;
         }
         was_pressed = pressed;
@@ -3079,6 +3175,75 @@ fn main() {
         for k in win.get_keys_pressed(KeyRepeat::No) {
             match k {
                 Key::F1 => labels = !labels,
+                Key::F5 => {
+                    if menu_open {
+                        if let Some(ref mut m) = fw_menu {
+                            let rel = chord.release_all();
+                            for k in rel {
+                                let _ = tx.send(Action::Key {
+                                    id: k as u8,
+                                    down: false,
+                                });
+                            }
+                            if let Some(id) = m.sel_id() {
+                                let now: Vec<String> = std::env::args().skip(1).collect();
+                                let mut args = carried_over(&now);
+                                args.push("--fw".into());
+                                args.push(id.to_string());
+                                eprintln!("keyboard: switching firmware -> {id}");
+                                next = Some(args);
+                            }
+                        }
+                        menu_open = false;
+                        fw_menu = None;
+                    } else {
+                        let entries = catalog()
+                            .into_iter()
+                            .map(|(id, name, ver, _)| (id, name, ver))
+                            .collect();
+                        let local = firmware::local_firmwares();
+                        let favs = firmware::load_favorites();
+                        let cur = Some(o.name.clone());
+                        fw_menu = Some(fwm::FwMenu::new(entries, &local, favs, cur));
+                        menu_open = true;
+                        chord.release_all();
+                    }
+                }
+                Key::Up if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        m.move_sel(-1, 12);
+                    }
+                }
+                Key::Down if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        m.move_sel(1, 12);
+                    }
+                }
+                Key::Enter if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        let rel = chord.release_all();
+                        for k in rel {
+                            let _ = tx.send(Action::Key {
+                                id: k as u8,
+                                down: false,
+                            });
+                        }
+                        if let Some(id) = m.sel_id() {
+                            let now: Vec<String> = std::env::args().skip(1).collect();
+                            let mut args = carried_over(&now);
+                            args.push("--fw".into());
+                            args.push(id.to_string());
+                            eprintln!("keyboard: switching firmware -> {id}");
+                            next = Some(args);
+                        }
+                        menu_open = false;
+                        fw_menu = None;
+                    }
+                }
+                Key::Escape if menu_open => {
+                    menu_open = false;
+                    fw_menu = None;
+                }
                 Key::F2 if control.on => {
                     // (mapper, then view: the order the MIDI thread takes them in)
                     let mut mp = control.mapper.lock().unwrap();
@@ -3113,8 +3278,23 @@ fn main() {
             }
         }
 
+        // chord hold: each frame, check if a latched chord has timed out
+        let rel = chord.tick(Instant::now(), std::time::Duration::from_millis(hold_ms));
+        for k in rel {
+            let _ = tx.send(Action::Key {
+                id: k as u8,
+                down: false,
+            });
+        }
+
         // ---- held keys and buttons: computer keyboard + mouse
         let mut want = [false; 41];
+        // chord-held keys (when enabled) are part of the current down set
+        if chord.enabled() {
+            for &k in chord.held() {
+                want[k] = true;
+            }
+        }
         // Space is REC when Shift was held as it went down, until it comes up (Shift let go first or not)
         if win.is_key_pressed(Key::Space, KeyRepeat::No) {
             space_rec = win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift);
@@ -3205,6 +3385,28 @@ fn main() {
                         2,
                         0xff5050,
                     );
+                }
+            }
+            // firmware menu overlay (drawn every frame while open)
+            if menu_open {
+                if let Some(ref m) = fw_menu {
+                    let rows: Vec<String> = m
+                        .rows()
+                        .iter()
+                        .map(|r| {
+                            let star = if r.fav { "★ " } else { "☆ " };
+                            let tag = if r.current {
+                                " (running)"
+                            } else if !r.local {
+                                " (cloud)"
+                            } else {
+                                ""
+                            };
+                            format!("{}{}{}", star, r.label, tag)
+                        })
+                        .collect();
+                    let row_strs: Vec<&str> = rows.iter().map(|s| s.as_str()).collect();
+                    panel::draw_fw_menu(&mut buf, &row_strs, m.sel(), m.top(), m.filter());
                 }
             }
         }

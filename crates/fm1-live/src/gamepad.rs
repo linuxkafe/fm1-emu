@@ -18,6 +18,7 @@ pub enum PadEvent {
     /// Request switching firmware by relative offset in catalog (-1/1).
     Firmware(i32),
     Note(String),
+    NextTheme,
 }
 
 pub struct Pad {
@@ -226,13 +227,9 @@ impl Pad {
                 } // L3 show
                 11 => {
                     if down {
-                        self.fine = !self.fine;
-                        out.push(PadEvent::Note(format!(
-                            "knob speed: {}",
-                            if self.fine { "fine" } else { "normal" }
-                        )));
+                        out.push(PadEvent::NextTheme);
                     }
-                } // R3
+                } // R3 -> cycle panel theme
                 _ => {}
             }
         } else if e.is_axis() {

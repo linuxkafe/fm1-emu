@@ -242,3 +242,85 @@ pub fn save_last_firmware(id: Option<&str>, path: Option<&str>) {
 pub fn default_firmware_id() -> String {
     "felucca".to_string()
 }
+
+/// The ids whose package is on disk (a `.fwsc` in the firmware dir).
+pub fn local_firmwares() -> Vec<String> {
+    let Ok(d) = fs::read_dir(firmware_dir()) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = d
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .into_owned()
+                .strip_suffix(".fwsc")
+                .map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn favorites_path() -> PathBuf {
+    data_dir().join("favorites.json")
+}
+
+/// The starred firmware ids, in the order to show them (as saved; unknown ids are
+/// kept — the catalog may lag the stars).
+pub fn load_favorites() -> Vec<String> {
+    let Ok(text) = fs::read_to_string(favorites_path()) else {
+        return Vec::new();
+    };
+    // the file is our own: ["id","id",…]. Split on '"' and take every other segment
+    // (the ones between quotes). ["a","b"] -> ['[', 'a', ',', 'b', ']\n'] -> indices 1,3 are values.
+    text.split('"')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .filter_map(|(_, s)| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        })
+        .collect()
+}
+
+pub fn save_favorites(favs: &[String]) {
+    let p = favorites_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let inner: Vec<&str> = favs.iter().map(|f| f.as_str()).collect();
+    let text = format!(
+        "[{}]\n",
+        inner
+            .into_iter()
+            .map(|f| format!("\"{}\"", f.replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if let Err(e) = fs::write(&p, text) {
+        eprintln!("firmware favorites: could not save {}: {e}", p.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favorites_round_trip_through_the_file() {
+        let d = std::env::temp_dir().join(format!("fm1-fav-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&d);
+        std::env::set_var("FM1_DATA_DIR", &d);
+        save_favorites(&["a".into(), "b".into()]);
+        assert_eq!(load_favorites(), vec!["a".to_string(), "b".to_string()]);
+        save_favorites(&[]);
+        assert!(load_favorites().is_empty());
+        std::env::remove_var("FM1_DATA_DIR");
+        let _ = fs::remove_dir_all(&d);
+    }
+}

@@ -1133,3 +1133,51 @@ mod tests {
         }
     }
 }
+
+/// Firmware menu overlay: rows with star (favorite), "running", "cloud" marks.
+pub fn draw_fw_menu(buf: &mut [u32], rows: &[&str], sel: usize, top: usize, filter: &str) {
+    const MW: usize = 800;
+    const MH: usize = 560;
+    let mx = (W - MW) / 2;
+    let my = (H - MH) / 2;
+    // semi-transparent backdrop
+    for y in my..my + MH {
+        for x in mx..mx + MW {
+            let p = buf[y * W + x];
+            let r = ((p >> 16) & 0xff) / 3;
+            let g = ((p >> 8) & 0xff) / 3;
+            let b = (p & 0xff) / 3;
+            buf[y * W + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+        }
+    }
+    // border & title
+    let title = "SELECT FIRMWARE  (A: boot  X: star favorite  Start/Esc: close)";
+    text(buf, (mx + 20) as f32, (my + 20) as f32, title, 2, 0x3a86ff);
+    if !filter.is_empty() {
+        text(
+            buf,
+            (mx + 20) as f32,
+            (my + 45) as f32,
+            &format!("Search: {filter}_"),
+            2,
+            0xffd166,
+        );
+    }
+    // rows
+    let visible = 12;
+    let row_h = 36;
+    let start_y = my + 80;
+    for (idx, row) in rows.iter().skip(top).take(visible).enumerate() {
+        let abs_idx = top + idx;
+        let ry = start_y + idx * row_h;
+        let is_sel = abs_idx == sel;
+        let bg = if is_sel { 0x2a4d69 } else { 0x1b2a38 };
+        for y in ry..ry + row_h - 2 {
+            for x in mx + 20..mx + MW - 20 {
+                buf[y * W + x] = bg;
+            }
+        }
+        let col = if is_sel { 0xffffff } else { 0xa0aab0 };
+        text(buf, (mx + 30) as f32, (ry + 8) as f32, row, 2, col);
+    }
+}
