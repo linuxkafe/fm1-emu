@@ -112,6 +112,22 @@ impl Pad {
     pub fn selected_right_enc(&self) -> usize {
         RIGHT_KNOBS[self.right_sel].2
     }
+    /// Absolute pot position (0..1023) for the selected left knob (in absolute mode)
+    pub fn left_pot_abs(&self) -> f32 {
+        if self.absolute_mode {
+            self.left_pot_abs
+        } else {
+            512.0 // neutral
+        }
+    }
+    /// Absolute pot position (0..1023) for the selected right knob (in absolute mode)
+    pub fn right_pot_abs(&self) -> f32 {
+        if self.absolute_mode {
+            self.right_pot_abs
+        } else {
+            512.0 // neutral
+        }
+    }
 
     pub fn poll(&mut self, out: &mut Vec<PadEvent>) {
         let (events, axes, rate) = {
