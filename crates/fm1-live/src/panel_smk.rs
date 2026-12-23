@@ -66,14 +66,35 @@ pub fn buttons() -> Vec<(&'static str, u8, usize, usize, usize, usize)> {
     let b = |i: u8| BTN0 + i;
     let mut v = Vec::new();
     // left, under the logo: KNOB BANK / FADER BANK, < / >, OCTAVE- / OCTAVE+
-    for (r, pair) in [[(0, "KNOB BANK"), (1, "FADER BANK")], [(2, "<"), (3, ">")], [(4, "OCTAVE-"), (5, "OCTAVE+")]].iter().enumerate() {
+    for (r, pair) in [
+        [(0, "KNOB BANK"), (1, "FADER BANK")],
+        [(2, "<"), (3, ">")],
+        [(4, "OCTAVE-"), (5, "OCTAVE+")],
+    ]
+    .iter()
+    .enumerate()
+    {
         for (c, (i, name)) in pair.iter().enumerate() {
             v.push((*name, b(*i), 42 + c * 98, 384 + r * 52, 90, 42));
         }
     }
     // right, under the faders: ARP .. BT, PATCH .. SEQ REC
-    let top = [(6, "ARP"), (7, "NOTE REPEAT"), (8, "SCALE"), (9, "CHORD"), (10, "GLOBE"), (11, "BT")];
-    let bot = [(12, "PATCH"), (13, "PARA"), (14, "FX"), (15, "SEQ"), (16, "SEQ PLAY"), (17, "SEQ REC")];
+    let top = [
+        (6, "ARP"),
+        (7, "NOTE REPEAT"),
+        (8, "SCALE"),
+        (9, "CHORD"),
+        (10, "GLOBE"),
+        (11, "BT"),
+    ];
+    let bot = [
+        (12, "PATCH"),
+        (13, "PARA"),
+        (14, "FX"),
+        (15, "SEQ"),
+        (16, "SEQ PLAY"),
+        (17, "SEQ REC"),
+    ];
     for (c, (i, name)) in top.iter().enumerate() {
         v.push((*name, b(*i), 1514 + c * 62, 410, 56, 44));
     }
@@ -107,7 +128,9 @@ pub fn hit(x: f32, y: f32) -> Option<Ctl> {
             return Some(Ctl::Enc(i));
         }
     }
-    let inside = |px: usize, py: usize, w: usize, h: usize| x >= px as f32 && x < (px + w) as f32 && y >= py as f32 && y < (py + h) as f32;
+    let inside = |px: usize, py: usize, w: usize, h: usize| {
+        x >= px as f32 && x < (px + w) as f32 && y >= py as f32 && y < (py + h) as f32
+    };
     for (p, (px, py, w, h)) in pads().iter().enumerate() {
         if inside(*px, *py, *w, *h) {
             return Some(Ctl::Pad(p));
@@ -159,16 +182,31 @@ pub fn wheel_value(pitch: bool, y: f32) -> u16 {
 
 /// A filled triangle (4x4 samples a pixel).
 fn tri(buf: &mut [u32], p: [(f32, f32); 3], c: u32) {
-    let (x0, x1) = (p.iter().map(|q| q.0).fold(f32::MAX, f32::min), p.iter().map(|q| q.0).fold(f32::MIN, f32::max));
-    let (y0, y1) = (p.iter().map(|q| q.1).fold(f32::MAX, f32::min), p.iter().map(|q| q.1).fold(f32::MIN, f32::max));
-    let edge = |a: (f32, f32), b: (f32, f32), x: f32, y: f32| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+    let (x0, x1) = (
+        p.iter().map(|q| q.0).fold(f32::MAX, f32::min),
+        p.iter().map(|q| q.0).fold(f32::MIN, f32::max),
+    );
+    let (y0, y1) = (
+        p.iter().map(|q| q.1).fold(f32::MAX, f32::min),
+        p.iter().map(|q| q.1).fold(f32::MIN, f32::max),
+    );
+    let edge = |a: (f32, f32), b: (f32, f32), x: f32, y: f32| {
+        (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
+    };
     let area = edge(p[0], p[1], p[2].0, p[2].1);
     for py in y0.floor() as i32..=y1.ceil() as i32 {
         for px in x0.floor() as i32..=x1.ceil() as i32 {
             let mut n = 0;
             for s in 0..16 {
-                let (x, y) = (px as f32 + (s % 4) as f32 / 4.0 + 0.125, py as f32 + (s / 4) as f32 / 4.0 + 0.125);
-                let (a, b, cc) = (edge(p[1], p[2], x, y), edge(p[2], p[0], x, y), edge(p[0], p[1], x, y));
+                let (x, y) = (
+                    px as f32 + (s % 4) as f32 / 4.0 + 0.125,
+                    py as f32 + (s / 4) as f32 / 4.0 + 0.125,
+                );
+                let (a, b, cc) = (
+                    edge(p[1], p[2], x, y),
+                    edge(p[2], p[0], x, y),
+                    edge(p[0], p[1], x, y),
+                );
                 if (a * area >= 0.0) && (b * area >= 0.0) && (cc * area >= 0.0) {
                     n += 1;
                 }
@@ -193,7 +231,11 @@ fn label(buf: &mut [u32], cx: f32, cy: f32, w: f32, s: &str, color: u32) {
 fn symbol(buf: &mut [u32], k: usize, cx: f32, cy: f32) {
     let c = INK_DIM;
     match k {
-        0 => tri(buf, [(cx - 5.0, cy - 6.0), (cx - 5.0, cy + 6.0), (cx + 6.0, cy)], c),
+        0 => tri(
+            buf,
+            [(cx - 5.0, cy - 6.0), (cx - 5.0, cy + 6.0), (cx + 6.0, cy)],
+            c,
+        ),
         1 => {
             rrect(buf, cx - 5.0, cy - 6.0, 3.0, 12.0, 0.5, c, c);
             rrect(buf, cx + 2.0, cy - 6.0, 3.0, 12.0, 0.5, c, c);
@@ -203,13 +245,37 @@ fn symbol(buf: &mut [u32], k: usize, cx: f32, cy: f32) {
             let s = if k == 3 { -1.0 } else { 1.0 };
             for o in [-5.0, 2.0] {
                 let x = cx + o * s;
-                tri(buf, [(x - 3.0 * s, cy - 6.0), (x - 3.0 * s, cy + 6.0), (x + 4.0 * s, cy)], c);
+                tri(
+                    buf,
+                    [
+                        (x - 3.0 * s, cy - 6.0),
+                        (x - 3.0 * s, cy + 6.0),
+                        (x + 4.0 * s, cy),
+                    ],
+                    c,
+                );
             }
         }
         5 | 6 => {
             let s = if k == 5 { -1.0 } else { 1.0 };
-            tri(buf, [(cx - 6.0 * s, cy - 7.0), (cx - 6.0 * s, cy + 7.0), (cx + 6.0 * s, cy)], c);
-            tri(buf, [(cx - 3.5 * s, cy - 3.5), (cx - 3.5 * s, cy + 3.5), (cx + 2.0 * s, cy)], BODY_TOP);
+            tri(
+                buf,
+                [
+                    (cx - 6.0 * s, cy - 7.0),
+                    (cx - 6.0 * s, cy + 7.0),
+                    (cx + 6.0 * s, cy),
+                ],
+                c,
+            );
+            tri(
+                buf,
+                [
+                    (cx - 3.5 * s, cy - 3.5),
+                    (cx - 3.5 * s, cy + 3.5),
+                    (cx + 2.0 * s, cy),
+                ],
+                BODY_TOP,
+            );
         }
         _ => text(buf, cx, cy - 3.0, "UNDO", 1, c),
     }
@@ -219,9 +285,10 @@ fn symbol(buf: &mut [u32], k: usize, cx: f32, cy: f32) {
 /// rates (the first line), and RESET on the last.
 fn key_print(k: usize) -> &'static str {
     const P: [&str; 37] = [
-        "CHN 1", "CHN 2", "CHN 3", "CHN 4", "CHN 5", "CHN 6", "CHN 7", "CHN 8", "CHN 9", "CHN 10", "CHN 11", "CHN 12",
-        "CHN 13", "CHN 14", "CHN 15", "CHN 16", "PRE 1", "PRE 2", "PRE 3", "PRE 4", "PRE 5", "PRE 6", "PRE 7", "PRE 8",
-        "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "", "", "", "", "RESET",
+        "CHN 1", "CHN 2", "CHN 3", "CHN 4", "CHN 5", "CHN 6", "CHN 7", "CHN 8", "CHN 9", "CHN 10",
+        "CHN 11", "CHN 12", "CHN 13", "CHN 14", "CHN 15", "CHN 16", "PRE 1", "PRE 2", "PRE 3",
+        "PRE 4", "PRE 5", "PRE 6", "PRE 7", "PRE 8", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T",
+        "1/32", "1/32T", "", "", "", "", "RESET",
     ];
     P[k]
 }
@@ -231,14 +298,59 @@ pub fn base() -> Vec<u32> {
     canvas(W);
     let mut b = vec![ROOM; W * H];
     // the body: a lighter edge, the matte top inside it
-    rrect(&mut b, 8.0, 8.0, (W - 16) as f32, (H - 16) as f32, 30.0, BODY_EDGE, 0x2a2b2f);
-    rrect(&mut b, 11.0, 11.0, (W - 22) as f32, (H - 22) as f32, 28.0, BODY_TOP, BODY_BOT);
+    rrect(
+        &mut b,
+        8.0,
+        8.0,
+        (W - 16) as f32,
+        (H - 16) as f32,
+        30.0,
+        BODY_EDGE,
+        0x2a2b2f,
+    );
+    rrect(
+        &mut b,
+        11.0,
+        11.0,
+        (W - 22) as f32,
+        (H - 22) as f32,
+        28.0,
+        BODY_TOP,
+        BODY_BOT,
+    );
     // the screen: a black bezel with a thin rim
-    rrect(&mut b, (LCD_X - 16) as f32, (LCD_Y - 16) as f32, 512.0, 512.0, 16.0, 0x34363b, 0x2a2b2f);
-    rrect(&mut b, (LCD_X - 14) as f32, (LCD_Y - 14) as f32, 508.0, 508.0, 15.0, 0x060607, 0x09090a);
+    rrect(
+        &mut b,
+        (LCD_X - 16) as f32,
+        (LCD_Y - 16) as f32,
+        512.0,
+        512.0,
+        16.0,
+        0x34363b,
+        0x2a2b2f,
+    );
+    rrect(
+        &mut b,
+        (LCD_X - 14) as f32,
+        (LCD_Y - 14) as f32,
+        508.0,
+        508.0,
+        15.0,
+        0x060607,
+        0x09090a,
+    );
     // the wheels' slots
     for (x, y, w, h) in WHEELS {
-        rrect(&mut b, x as f32 - 8.0, y as f32 - 10.0, w as f32 + 16.0, h as f32 + 20.0, 12.0, 0x08080a, 0x0e0e10);
+        rrect(
+            &mut b,
+            x as f32 - 8.0,
+            y as f32 - 10.0,
+            w as f32 + 16.0,
+            h as f32 + 20.0,
+            12.0,
+            0x08080a,
+            0x0e0e10,
+        );
     }
     text(&mut b, WHEELS[0].0 as f32 + 34.0, 40.0, "PITCH", 2, INK);
     text(&mut b, WHEELS[1].0 as f32 + 34.0, 40.0, "MOD", 2, INK);
@@ -254,26 +366,76 @@ pub fn base() -> Vec<u32> {
         symbol(&mut b, k - 8, (x + w / 2) as f32, (y + h + 18) as f32);
     }
     for (i, (fx, fy, len)) in faders().iter().enumerate() {
-        text(&mut b, *fx as f32, *fy as f32 - 48.0, &format!("FADER{}", i + 1), 1, INK);
+        text(
+            &mut b,
+            *fx as f32,
+            *fy as f32 - 48.0,
+            &format!("FADER{}", i + 1),
+            1,
+            INK,
+        );
         // the slot, with its scale beside it
-        rrect(&mut b, *fx as f32 - 4.0, *fy as f32 - 6.0, 8.0, *len as f32 + 12.0, 4.0, 0x050506, 0x0a0a0b);
+        rrect(
+            &mut b,
+            *fx as f32 - 4.0,
+            *fy as f32 - 6.0,
+            8.0,
+            *len as f32 + 12.0,
+            4.0,
+            0x050506,
+            0x0a0a0b,
+        );
         for t in 0..=10 {
             let y = *fy as f32 + t as f32 * *len as f32 / 10.0;
             let w = if t % 5 == 0 { 10.0 } else { 6.0 };
-            rrect(&mut b, *fx as f32 - 34.0, y - 0.5, w, 1.0, 0.5, INK_DIM, INK_DIM);
+            rrect(
+                &mut b,
+                *fx as f32 - 34.0,
+                y - 0.5,
+                w,
+                1.0,
+                0.5,
+                INK_DIM,
+                INK_DIM,
+            );
         }
     }
     // the keybed's well, the keys' printing over it
-    rrect(&mut b, 38.0, 572.0, (W - 76) as f32, 294.0, 8.0, 0x060607, 0x0b0b0c);
+    rrect(
+        &mut b,
+        38.0,
+        572.0,
+        (W - 76) as f32,
+        294.0,
+        8.0,
+        0x060607,
+        0x0b0b0c,
+    );
     for (id, x, _, w, _, black) in keys() {
         let s = key_print(id as usize);
         if !s.is_empty() {
-            text(&mut b, (x + w / 2) as f32, if black { 546.0 } else { 557.0 }, s, 1, INK_DIM);
+            text(
+                &mut b,
+                (x + w / 2) as f32,
+                if black { 546.0 } else { 557.0 },
+                s,
+                1,
+                INK_DIM,
+            );
         }
     }
     // the buttons' shadows
     for (_, _, x, y, w, h) in buttons() {
-        rrect(&mut b, x as f32 + 1.0, y as f32 + 3.0, w as f32, h as f32, 7.0, 0x09090a, 0x09090a);
+        rrect(
+            &mut b,
+            x as f32 + 1.0,
+            y as f32 + 3.0,
+            w as f32,
+            h as f32,
+            7.0,
+            0x09090a,
+            0x09090a,
+        );
     }
     b
 }
@@ -297,7 +459,17 @@ pub struct State<'a> {
 impl State<'_> {
     /// `Drawn::update` for this state, with `over`: what else is drawn over the panel.
     pub fn changed(&self, drawn: &mut Drawn, over: impl Hash) -> bool {
-        let controls = (self.enc_clicks, self.turning, self.down, self.pads, self.pad_force, self.faders, self.pitch, self.modw, over);
+        let controls = (
+            self.enc_clicks,
+            self.turning,
+            self.down,
+            self.pads,
+            self.pad_force,
+            self.faders,
+            self.pitch,
+            self.modw,
+            over,
+        );
         drawn.update(self.lcd, self.leds.iter().map(|&f| bright(f)), controls)
     }
 }
@@ -311,7 +483,9 @@ fn bright(f: f32) -> f32 {
 fn knob(buf: &mut [u32], cx: f32, cy: f32, r: f32, angle: f32, glow: f32) {
     disc(buf, cx + 1.5, cy + 4.0, r + 2.0, |_, _| 0x0c0c0e);
     if glow > 0.0 {
-        disc(buf, cx, cy, r + 4.0, |_, _| mix(BODY_TOP, AMBER, glow * 0.7));
+        disc(buf, cx, cy, r + 4.0, |_, _| {
+            mix(BODY_TOP, AMBER, glow * 0.7)
+        });
     }
     disc(buf, cx, cy, r, |dx, dy| {
         let a = dy.atan2(dx);
@@ -340,7 +514,11 @@ fn wheel(buf: &mut [u32], x: f32, y: f32, w: f32, h: f32, t: f32) {
         let rib = ((th * 18.0 + phase).sin() * 0.5 + 0.5).powf(6.0);
         for px in x as i32..(x + w) as i32 {
             let e = ((px as f32 + 0.5 - x).min(x + w - px as f32 - 0.5) / 5.0).clamp(0.0, 1.0);
-            let c = mix(0x0b0b0d, mix(0x34363b, 0x5c5f66, rib), shade * (0.45 + 0.55 * e));
+            let c = mix(
+                0x0b0b0d,
+                mix(0x34363b, 0x5c5f66, rib),
+                shade * (0.45 + 0.55 * e),
+            );
             put(buf, px, py, c, 1.0);
         }
     }
@@ -355,7 +533,9 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State) {
     for y in 0..240 {
         for x in 0..240 {
             let p = st.lcd[y * 240 + x] as u32;
-            let c = ((p >> 11) * 255 / 31) << 16 | (((p >> 5) & 63) * 255 / 63) << 8 | ((p & 31) * 255 / 31);
+            let c = ((p >> 11) * 255 / 31) << 16
+                | (((p >> 5) & 63) * 255 / 63) << 8
+                | ((p & 31) * 255 / 31);
             let o = (LCD_Y + 2 * y) * W + LCD_X + 2 * x;
             buf[o] = c;
             buf[o + 1] = c;
@@ -365,7 +545,14 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State) {
     }
     for (i, (cx, cy, r)) in encs().iter().enumerate() {
         let glow = (st.turning[i] as f32 / 10.0).min(1.0);
-        knob(buf, *cx, *cy, *r, (st.enc_clicks[i] as f32 * 18.0).to_radians(), glow);
+        knob(
+            buf,
+            *cx,
+            *cy,
+            *r,
+            (st.enc_clicks[i] as f32 * 18.0).to_radians(),
+            glow,
+        );
     }
     // pads: dark rubber, their LED glowing out from under the lower edge; a pressed one sinks and
     // lets more light through
@@ -396,24 +583,77 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State) {
             rrect(buf, x + 1.0, y + 3.0, w, h, 7.0, 0x0c0c0e, 0x0c0c0e);
         }
         let face = mix(0x2a2b30, 0x1d1e22, 0.5);
-        let bot = if on { mix(0x1d1e22, rgb, 0.22 + 0.25 * force) } else { 0x1b1c20 };
-        rrect(buf, x, y + off, w, h, 7.0, mix(0x2c2d32, rgb, if on { 0.05 + 0.15 * force } else { 0.0 }), mix(face, bot, 1.0));
+        let bot = if on {
+            mix(0x1d1e22, rgb, 0.22 + 0.25 * force)
+        } else {
+            0x1b1c20
+        };
+        rrect(
+            buf,
+            x,
+            y + off,
+            w,
+            h,
+            7.0,
+            mix(0x2c2d32, rgb, if on { 0.05 + 0.15 * force } else { 0.0 }),
+            mix(face, bot, 1.0),
+        );
         if on {
             // the lit lower edge
-            rrect(buf, x + 3.0, y + h - 7.0 + off, w - 6.0, 5.0, 2.5, mix(rgb, 0xffffff, 0.15), rgb);
+            rrect(
+                buf,
+                x + 3.0,
+                y + h - 7.0 + off,
+                w - 6.0,
+                5.0,
+                2.5,
+                mix(rgb, 0xffffff, 0.15),
+                rgb,
+            );
         }
     }
     // faders: a black cap on the slot, a white line across it
     for (i, (fx, fy, len)) in faders().iter().enumerate() {
         let t = st.faders[i] as f32 / 1023.0;
         let (fx, cy) = (*fx as f32, *fy as f32 + (1.0 - t) * *len as f32);
-        rrect(buf, fx - 21.0, cy - 17.0 + 4.0, 42.0, 34.0, 5.0, 0x060607, 0x060607);
-        rrect(buf, fx - 21.0, cy - 17.0, 42.0, 34.0, 5.0, 0x3a3c42, 0x16171a);
-        rrect(buf, fx - 19.0, cy - 15.0, 38.0, 8.0, 3.0, 0x4a4d54, 0x33353a);
+        rrect(
+            buf,
+            fx - 21.0,
+            cy - 17.0 + 4.0,
+            42.0,
+            34.0,
+            5.0,
+            0x060607,
+            0x060607,
+        );
+        rrect(
+            buf,
+            fx - 21.0,
+            cy - 17.0,
+            42.0,
+            34.0,
+            5.0,
+            0x3a3c42,
+            0x16171a,
+        );
+        rrect(
+            buf,
+            fx - 19.0,
+            cy - 15.0,
+            38.0,
+            8.0,
+            3.0,
+            0x4a4d54,
+            0x33353a,
+        );
         rrect(buf, fx - 17.0, cy - 1.0, 34.0, 2.0, 1.0, 0xe6e6e2, 0xe6e6e2);
     }
     for (i, (x, y, w, h)) in WHEELS.iter().enumerate() {
-        let t = if i == 0 { (640.0 - st.pitch as f32) / (640.0 - 445.0) } else { (st.modw as f32 - 474.0) / (629.0 - 474.0) };
+        let t = if i == 0 {
+            (640.0 - st.pitch as f32) / (640.0 - 445.0)
+        } else {
+            (st.modw as f32 - 474.0) / (629.0 - 474.0)
+        };
         wheel(buf, *x as f32, *y as f32, *w as f32, *h as f32, t);
     }
     // buttons: dark caps with their names printed on; a lit LED lights the name and rims the cap
@@ -424,11 +664,40 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State) {
         let lc = if name == "BT" { LED_BT } else { LED };
         let off = if down { 2.0 } else { 0.0 };
         if led > 0.0 {
-            rrect(buf, x - 2.0, y - 2.0 + off, w + 4.0, h + 4.0, 9.0, mix(BODY_TOP, lc, led * 0.45), mix(BODY_BOT, lc, led * 0.35));
+            rrect(
+                buf,
+                x - 2.0,
+                y - 2.0 + off,
+                w + 4.0,
+                h + 4.0,
+                9.0,
+                mix(BODY_TOP, lc, led * 0.45),
+                mix(BODY_BOT, lc, led * 0.35),
+            );
         }
-        let (top, bot) = if down { (0x232428, 0x1c1d20) } else { (CAP_TOP, CAP_BOT) };
-        rrect(buf, x, y + off, w, h, 7.0, mix(top, lc, led * 0.12), mix(bot, lc, led * 0.08));
-        label(buf, x + w / 2.0, y + h / 2.0 + off, w - 8.0, name, mix(0x9fa2a8, lc, led));
+        let (top, bot) = if down {
+            (0x232428, 0x1c1d20)
+        } else {
+            (CAP_TOP, CAP_BOT)
+        };
+        rrect(
+            buf,
+            x,
+            y + off,
+            w,
+            h,
+            7.0,
+            mix(top, lc, led * 0.12),
+            mix(bot, lc, led * 0.08),
+        );
+        label(
+            buf,
+            x + w / 2.0,
+            y + h / 2.0 + off,
+            w - 8.0,
+            name,
+            mix(0x9fa2a8, lc, led),
+        );
     }
     // keys: light grey whites with a front lip, then the glossy blacks over them; held ones sink
     let mut ks = keys();
@@ -438,16 +707,42 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State) {
         let down = st.down[id as usize];
         if black {
             rrect(buf, x + 3.0, y, w, h + 8.0, 4.0, 0x030303, 0x050506);
-            let (top, bot) = if down { (0x101113, 0x1d1e21) } else { (0x16171a, 0x2e3035) };
+            let (top, bot) = if down {
+                (0x101113, 0x1d1e21)
+            } else {
+                (0x16171a, 0x2e3035)
+            };
             let hh = if down { h - 2.0 } else { h - 16.0 };
             rrect(buf, x, y, w, h, 4.0, top, bot);
             // the top face, a gloss streak, and the front bevel below it
-            rrect(buf, x + 4.0, y, w - 8.0, hh, 3.0, 0x0e0f11, if down { 0x15161a } else { 0x1b1c20 });
+            rrect(
+                buf,
+                x + 4.0,
+                y,
+                w - 8.0,
+                hh,
+                3.0,
+                0x0e0f11,
+                if down { 0x15161a } else { 0x1b1c20 },
+            );
             if !down {
-                rrect(buf, x + 8.0, y + 6.0, 3.0, hh - 14.0, 1.5, 0x34363c, 0x26282c);
+                rrect(
+                    buf,
+                    x + 8.0,
+                    y + 6.0,
+                    3.0,
+                    hh - 14.0,
+                    1.5,
+                    0x34363c,
+                    0x26282c,
+                );
             }
         } else {
-            let (top, bot) = if down { (0xbcbdc0, 0xcfd0d3) } else { (0xd9dadd, 0xeeeff1) };
+            let (top, bot) = if down {
+                (0xbcbdc0, 0xcfd0d3)
+            } else {
+                (0xd9dadd, 0xeeeff1)
+            };
             let lip = if down { 6.0 } else { 14.0 };
             rrect(buf, x, y, w, h, 5.0, top, bot);
             rrect(buf, x, y + h - lip, w, lip, 5.0, 0xc3c4c8, 0xa9aaae);
@@ -465,19 +760,71 @@ mod tests {
     #[test]
     fn a_still_panel_is_drawn_once_and_a_changed_one_again() {
         let lcd = vec![0u16; 240 * 240];
-        let still = State { lcd: &lcd, enc_clicks: &[0; 8], turning: &[0; 8], down: &[false; 64], leds: &[0.3; 19], pads: &[0; 16],
-                            pad_force: &[0; 16], faders: &[0; 4], pitch: 0, modw: 0 };
+        let still = State {
+            lcd: &lcd,
+            enc_clicks: &[0; 8],
+            turning: &[0; 8],
+            down: &[false; 64],
+            leds: &[0.3; 19],
+            pads: &[0; 16],
+            pad_force: &[0; 16],
+            faders: &[0; 4],
+            pitch: 0,
+            modw: 0,
+        };
         let mut drawn = Drawn::default();
         assert!(still.changed(&mut drawn, ()), "a first panel is drawn");
         assert!(!still.changed(&mut drawn, ()), "the same one is not");
         for (what, st) in [
-            ("an encoder", State { enc_clicks: &[1; 8], ..still }),
-            ("a knob's glow", State { turning: &[1; 8], ..still }),
-            ("a key", State { down: &[true; 64], ..still }),
-            ("a LED", State { leds: &[0.4; 19], ..still }),
-            ("a pad's colour", State { pads: &[1; 16], ..still }),
-            ("a pad pressed", State { pad_force: &[1; 16], ..still }),
-            ("a fader", State { faders: &[1; 4], ..still }),
+            (
+                "an encoder",
+                State {
+                    enc_clicks: &[1; 8],
+                    ..still
+                },
+            ),
+            (
+                "a knob's glow",
+                State {
+                    turning: &[1; 8],
+                    ..still
+                },
+            ),
+            (
+                "a key",
+                State {
+                    down: &[true; 64],
+                    ..still
+                },
+            ),
+            (
+                "a LED",
+                State {
+                    leds: &[0.4; 19],
+                    ..still
+                },
+            ),
+            (
+                "a pad's colour",
+                State {
+                    pads: &[1; 16],
+                    ..still
+                },
+            ),
+            (
+                "a pad pressed",
+                State {
+                    pad_force: &[1; 16],
+                    ..still
+                },
+            ),
+            (
+                "a fader",
+                State {
+                    faders: &[1; 4],
+                    ..still
+                },
+            ),
             ("the pitch wheel", State { pitch: 1, ..still }),
             ("the mod wheel", State { modw: 1, ..still }),
         ] {
@@ -490,8 +837,21 @@ mod tests {
     fn a_led_put_out_from_a_faint_glow_loses_its_rim() {
         let lcd = vec![0u16; 240 * 240];
         let mut drawn = Drawn::default();
-        let mut at = |f: f32| State { lcd: &lcd, enc_clicks: &[0; 8], turning: &[0; 8], down: &[false; 64], leds: &[f; 19], pads: &[0; 16],
-                                      pad_force: &[0; 16], faders: &[0; 4], pitch: 0, modw: 0 }.changed(&mut drawn, ());
+        let mut at = |f: f32| {
+            State {
+                lcd: &lcd,
+                enc_clicks: &[0; 8],
+                turning: &[0; 8],
+                down: &[false; 64],
+                leds: &[f; 19],
+                pads: &[0; 16],
+                pad_force: &[0; 16],
+                faders: &[0; 4],
+                pitch: 0,
+                modw: 0,
+            }
+            .changed(&mut drawn, ())
+        };
         assert!(at(0.151));
         assert!(at(0.06));
     }

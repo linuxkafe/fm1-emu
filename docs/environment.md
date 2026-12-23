@@ -78,6 +78,24 @@ to `work/panel.ppm`.
 | `FM1_USB_WAV=FILE` | `--bench`, `--shot`, with `--usb` | Records the device's USB audio as a computer would (16-bit little endian, no header) |
 | `FM1_USB_RATE=HZ` | with `FM1_USB_WAV` | Asks the device for that rate if it lists it (44100) |
 
+## Steam Deck and the window
+
+These shape the on-screen panel on a Steam Deck (or any Linux run); the panel is always scaled into the window and never cut off.
+
+| Variable | What it does |
+|---|---|
+| `FM1_FULLSCREEN` | Borderless full screen (`1`/`true`/`yes`/`on`). Off by default; on a Steam Deck the window is already borderless for the whole screen |
+| `FM1_ZOOM=SCALE` | The panel's scale in the window (`1` = its own size), instead of the fit-to-screen default |
+| `FM1_SCREEN=WxH` | Override the detected screen size (e.g. `FM1_SCREEN=1280x800`); the Deck's portrait `fb0` is swapped to landscape automatically |
+| `FM1_PAD_DEAD=0..1` | The joystick stick's dead zone (0.42): below it the selected knob does not move |
+| `FM1_PAD_SPEED=N` | Knob clicks/second at full deflection (4.0), cubic response |
+| `FM1_PAD_FINE=N` | The fine (R3) clicks/second (1.2) |
+| `FM1_TOUCH` | Multitouch from raw evdev: unset = auto-detect the direct-touch node, `off` = disable it, a path = that node (e.g. `/dev/input/event7`) |
+| `FM1_TOUCH_ROT=0/90/180/270` | The rotation that puts the raw (portrait) touch axes on the landscape window; auto-picks 90 when the device reports taller than wide |
+| `FM1_DATA_DIR` | Where the firmware catalog, packages and last-used state live (default `~/.local/share/fm1-emu` or `$XDG_DATA_HOME/fm1-emu`) |
+
+The raw touch node is `root:input 0660`; a non-root user needs the one-time grant `scripts/deck-touch-acl.sh` (or `sudo usermod -aG input $USER`). `fm1-live --touch-probe` prints where touches land.
+
 ## fm1-emu's report
 
 | Variable | What it does |

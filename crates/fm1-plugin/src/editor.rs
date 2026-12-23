@@ -440,6 +440,8 @@ pub fn create(params: Arc<Fm1Params>, link: Arc<Link>) -> Option<Box<dyn Editor>
                     down: &std::array::from_fn(|i| ui.down[i] || map_down[i]),
                     leds: &leds,
                     turning: &std::array::from_fn(|i| ui.turning[i]),
+                    selected_left: None,
+                    selected_right: None,
                 };
                 let changed = st.changed(&mut ui.drawn, ui.labels.then_some((ui.map_rev, learning)));
                 if changed {

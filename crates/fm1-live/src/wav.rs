@@ -28,9 +28,18 @@ impl Wav {
             .into_iter()
             .chain(std::iter::once(std::env::temp_dir().join("fm1-emu")))
             .find(|d| std::fs::create_dir_all(d).is_ok())
-            .ok_or_else(|| std::io::Error::other("no folder to record into (Music/fm1-emu, nor the temporary folder)"))?;
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            .ok_or_else(|| {
+                std::io::Error::other(
+                    "no folder to record into (Music/fm1-emu, nor the temporary folder)",
+                )
+            })?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let clean: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
         Self::create_in(&dir, &format!("fm1-{}-{secs}", clean.trim_matches('-')))
     }
 
@@ -38,8 +47,16 @@ impl Wav {
     pub fn create_in(dir: &Path, stem: &str) -> std::io::Result<Wav> {
         let mut n = 1;
         let (path, file) = loop {
-            let path = dir.join(if n == 1 { format!("{stem}.wav") } else { format!("{stem}-{n}.wav") });
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            let path = dir.join(if n == 1 {
+                format!("{stem}.wav")
+            } else {
+                format!("{stem}-{n}.wav")
+            });
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
                 Ok(f) => break (path, f),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
                 Err(e) => return Err(e),
@@ -47,7 +64,13 @@ impl Wav {
         };
         let mut file = std::io::BufWriter::new(file);
         file.write_all(&header(0))?;
-        Ok(Wav { file, path, frames: 0, patched: 0, error: None })
+        Ok(Wav {
+            file,
+            path,
+            frames: 0,
+            patched: 0,
+            error: None,
+        })
     }
 
     /// Interleaved stereo samples. After a failed write or at the size limit it takes no more and
@@ -90,7 +113,10 @@ impl Wav {
     pub fn finish(mut self) -> std::io::Result<PathBuf> {
         let patched = self.patch().and_then(|_| self.file.flush());
         if let Some(e) = self.error {
-            return Err(std::io::Error::other(format!("{}: {e}", self.path.display())));
+            return Err(std::io::Error::other(format!(
+                "{}: {e}",
+                self.path.display()
+            )));
         }
         patched?;
         Ok(self.path)
@@ -154,7 +180,10 @@ mod tests {
         }
         // not finished (as after a crash): the header already counts the first 2 s
         let len = data_len(&w.path);
-        assert!(len as u64 >= PATCH_FRAMES * 4 && len as u64 <= w.frames * 4, "{len}");
+        assert!(
+            len as u64 >= PATCH_FRAMES * 4 && len as u64 <= w.frames * 4,
+            "{len}"
+        );
         let p = w.finish().unwrap();
         assert_eq!(data_len(&p) as u64, (PATCH_FRAMES / 1000 + 1) * 1000 * 4);
         let _ = std::fs::remove_dir_all(&d);
@@ -170,7 +199,11 @@ mod tests {
         assert_eq!(w.frames, 1, "nothing taken after the error");
         let e = w.finish().unwrap_err().to_string();
         assert!(e.contains("disk full"), "{e}");
-        assert_eq!(data_len(&d.join("t.wav")), 4, "what was written before stays playable");
+        assert_eq!(
+            data_len(&d.join("t.wav")),
+            4,
+            "what was written before stays playable"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

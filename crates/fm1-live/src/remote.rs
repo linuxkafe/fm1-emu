@@ -95,7 +95,8 @@ impl Share {
             }
         }
         if ran {
-            self.rest_until.set(Instant::now() + t0.elapsed() * (JOBS_SHARE - 1));
+            self.rest_until
+                .set(Instant::now() + t0.elapsed() * (JOBS_SHARE - 1));
         }
     }
 }
@@ -109,7 +110,8 @@ impl Jobs {
         for id in m.held.over(m.soc.periph.cycles) {
             m.soc.periph.apply(&Action::Key { id, down: false });
         }
-        self.share.visit(|| self.asked.try_recv().map(|job| job(m)).is_ok());
+        self.share
+            .visit(|| self.asked.try_recv().map(|job| job(m)).is_ok());
     }
 }
 
@@ -126,7 +128,10 @@ pub struct Held {
 
 impl Default for Held {
     fn default() -> Self {
-        Held { until: [0; 64], next: u64::MAX }
+        Held {
+            until: [0; 64],
+            next: u64::MAX,
+        }
     }
 }
 
@@ -151,9 +156,18 @@ impl Held {
         if now < self.next {
             return Vec::new();
         }
-        let ids: Vec<u8> = (0..self.until.len()).filter(|&i| self.until[i] != 0 && self.until[i] <= now).map(|i| i as u8).collect();
+        let ids: Vec<u8> = (0..self.until.len())
+            .filter(|&i| self.until[i] != 0 && self.until[i] <= now)
+            .map(|i| i as u8)
+            .collect();
         ids.iter().for_each(|&i| self.until[i as usize] = 0);
-        self.next = self.until.iter().copied().filter(|&u| u != 0).min().unwrap_or(u64::MAX);
+        self.next = self
+            .until
+            .iter()
+            .copied()
+            .filter(|&u| u != 0)
+            .min()
+            .unwrap_or(u64::MAX);
         ids
     }
 }
@@ -192,9 +206,16 @@ struct Link {
 impl Link {
     /// `f`'s answer from the emulation thread. None once that thread has ended (the machine
     /// halted, or the program is closing): the job is dropped unrun, and its sender with it.
-    fn ask<T: Send + 'static>(&self, f: impl FnOnce(&mut Machine) -> T + Send + 'static) -> Option<T> {
+    fn ask<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Machine) -> T + Send + 'static,
+    ) -> Option<T> {
         let (tx, rx) = mpsc::sync_channel(1);
-        self.jobs.send(Box::new(move |m| { let _ = tx.send(f(m)); })).ok()?;
+        self.jobs
+            .send(Box::new(move |m| {
+                let _ = tx.send(f(m));
+            }))
+            .ok()?;
         rx.recv().ok()
     }
 
@@ -235,7 +256,10 @@ impl No {
 
 /// Parameter `k`: a whole number from `lo` to `hi`.
 fn int(p: &Value, k: &str, lo: i64, hi: i64) -> Result<i64, No> {
-    p.get(k).and_then(Value::as_i64).filter(|v| (lo..=hi).contains(v)).ok_or_else(|| No::Params(format!("{k}: a whole number from {lo} to {hi}")))
+    p.get(k)
+        .and_then(Value::as_i64)
+        .filter(|v| (lo..=hi).contains(v))
+        .ok_or_else(|| No::Params(format!("{k}: a whole number from {lo} to {hi}")))
 }
 
 /// A part of the LCD, all of it inside the LCD.
@@ -252,16 +276,32 @@ impl Rect {
     /// LCD by itself before any two are added: a size picked to wrap, or to reserve gigabytes,
     /// is a refusal.
     fn from(p: &Value) -> Result<Rect, No> {
-        let get = |k: &str, lo: i64, hi: i64, or: i64| if p.get(k).is_some() { int(p, k, lo, hi) } else { Ok(or) };
+        let get = |k: &str, lo: i64, hi: i64, or: i64| {
+            if p.get(k).is_some() {
+                int(p, k, lo, hi)
+            } else {
+                Ok(or)
+            }
+        };
         let side = LCD as i64;
         let (x, y) = (get("x", 0, side - 1, 0)?, get("y", 0, side - 1, 0)?);
-        let (w, h) = (get("w", 1, side - x, side - x)?, get("h", 1, side - y, side - y)?);
-        Ok(Rect { x: x as usize, y: y as usize, w: w as usize, h: h as usize })
+        let (w, h) = (
+            get("w", 1, side - x, side - x)?,
+            get("h", 1, side - y, side - y)?,
+        );
+        Ok(Rect {
+            x: x as usize,
+            y: y as usize,
+            w: w as usize,
+            h: h as usize,
+        })
     }
 
     /// Its pixels, row by row (the connection's thread does this, from its copy of the LCD).
     fn of(&self, fb: &[u16]) -> Vec<u16> {
-        (self.y..self.y + self.h).flat_map(|row| fb[row * LCD + self.x..][..self.w].iter().copied()).collect()
+        (self.y..self.y + self.h)
+            .flat_map(|row| fb[row * LCD + self.x..][..self.w].iter().copied())
+            .collect()
     }
 }
 
@@ -269,7 +309,12 @@ fn rgb565_to_rgba(px: u16) -> [u8; 4] {
     let r = ((px >> 11) & 0x1F) as u8;
     let g = ((px >> 5) & 0x3F) as u8;
     let b = (px & 0x1F) as u8;
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255]
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+        255,
+    ]
 }
 
 fn rgba(px: &[u16]) -> Vec<u8> {
@@ -279,18 +324,32 @@ fn rgba(px: &[u16]) -> Vec<u8> {
 /// `FM1.lcdHash`: 32-bit FNV-1a over the pixels as the LCD holds them (RGB565, low byte first), so
 /// any pixel that changes changes it.
 fn lcd_hash(px: &[u16]) -> u32 {
-    px.iter().flat_map(|p| p.to_le_bytes()).fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+    px.iter()
+        .flat_map(|p| p.to_le_bytes())
+        .fold(0x811c_9dc5u32, |h, b| {
+            (h ^ b as u32).wrapping_mul(0x0100_0193)
+        })
 }
 
 fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         out.push(CHARS[(n >> 18) as usize & 63] as char);
         out.push(CHARS[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { CHARS[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { CHARS[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            CHARS[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            CHARS[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -298,31 +357,52 @@ fn base64_encode(data: &[u8]) -> String {
 /// A key or button goes down or up now.
 fn key(link: &Link, p: &Value) -> Result<Value, No> {
     let id = int(p, "id", 0, link.controls().0 - 1)? as u8;
-    let down = p.get("down").and_then(Value::as_bool).ok_or_else(|| No::Params("down: true or false".into()))?;
+    let down = p
+        .get("down")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| No::Params("down: true or false".into()))?;
     // (a press that holds this control lets go of it: the key is the sender's now)
     link.ask(move |m| {
         m.held.forget(id);
         m.soc.periph.apply(&Action::Key { id, down });
-    }).map(|_| json!({})).ok_or_else(|| No::Halted(link.status()))
+    })
+    .map(|_| json!({}))
+    .ok_or_else(|| No::Halted(link.status()))
 }
 
 /// Encoder `p[which]` turns by `clicks` detents.
 fn turn(link: &Link, p: &Value, which: &str) -> Result<Value, No> {
     let enc = int(p, which, 0, link.controls().1 - 1)? as u8;
     let clicks = int(p, "clicks", -100, 100)? as i32;
-    link.ask(move |m| m.soc.periph.apply(&Action::Enc { enc, clicks })).map(|_| json!({})).ok_or_else(|| No::Halted(link.status()))
+    link.ask(move |m| m.soc.periph.apply(&Action::Enc { enc, clicks }))
+        .map(|_| json!({}))
+        .ok_or_else(|| No::Halted(link.status()))
 }
 
 /// The bytes of `data` into the queue behind the MIDI IN jack: all of them, or none when there is
 /// not room for all (the jack takes 3125 bytes a second; the queue would drop the rest unsaid).
 fn midi(link: &Link, p: &Value) -> Result<Value, No> {
-    let no = || No::Params(format!("data: up to {MIDI_MAX} bytes (whole numbers from 0 to 255)"));
-    let data = p.get("data").and_then(Value::as_array).filter(|d| d.len() <= MIDI_MAX).ok_or_else(no)?;
-    let bytes = data.iter().map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok())).collect::<Option<Vec<u8>>>().ok_or_else(no)?;
+    let no = || {
+        No::Params(format!(
+            "data: up to {MIDI_MAX} bytes (whole numbers from 0 to 255)"
+        ))
+    };
+    let data = p
+        .get("data")
+        .and_then(Value::as_array)
+        .filter(|d| d.len() <= MIDI_MAX)
+        .ok_or_else(no)?;
+    let bytes = data
+        .iter()
+        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(no)?;
     let taken = link.ask(move |m| {
         let room = m.soc.periph.midi_room() >= bytes.len();
         if room {
-            bytes.iter().for_each(|&b| m.soc.periph.apply(&Action::Midi { b }));
+            bytes
+                .iter()
+                .for_each(|&b| m.soc.periph.apply(&Action::Midi { b }));
         }
         room
     });
@@ -403,10 +483,18 @@ fn call(link: &Link, method: &str, p: &Value) -> Result<Value, No> {
 /// batch too, for a message is one call.
 fn answer(link: &Link, text: &str, stream: &mut bool) -> Option<String> {
     let reply = |id: Value, got: Result<Value, Value>| {
-        let (k, v) = match got { Ok(v) => ("result", v), Err(v) => ("error", v) };
+        let (k, v) = match got {
+            Ok(v) => ("result", v),
+            Err(v) => ("error", v),
+        };
         Some(json!({"jsonrpc": "2.0", "id": id, k: v}).to_string())
     };
-    let Ok(v) = serde_json::from_str::<Value>(text) else { return reply(Value::Null, Err(json!({"code": -32700, "message": "not JSON"}))) };
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return reply(
+            Value::Null,
+            Err(json!({"code": -32700, "message": "not JSON"})),
+        );
+    };
     if v.get("method").is_none() && v.get("type").is_some() {
         let _ = match v.get("type").and_then(Value::as_str) {
             Some("key") => key(link, &v),
@@ -417,12 +505,23 @@ fn answer(link: &Link, text: &str, stream: &mut bool) -> Option<String> {
         return None;
     }
     let Some(method) = v.get("method").and_then(Value::as_str) else {
-        return reply(Value::Null, Err(json!({"code": -32600, "message": "not a call: an object with a method, one a message (no batches)"})));
+        return reply(
+            Value::Null,
+            Err(
+                json!({"code": -32600, "message": "not a call: an object with a method, one a message (no batches)"}),
+            ),
+        );
     };
     let none = json!({});
     let p = v.get("params").unwrap_or(&none);
     let got = if method == "FM1.streamLcd" {
-        p.get("on").and_then(Value::as_bool).map(|on| { *stream = on; json!({}) }).ok_or_else(|| No::Params("on: true or false".into()))
+        p.get("on")
+            .and_then(Value::as_bool)
+            .map(|on| {
+                *stream = on;
+                json!({})
+            })
+            .ok_or_else(|| No::Params("on: true or false".into()))
     } else {
         call(link, method, p)
     };
@@ -442,12 +541,22 @@ impl Head {
         let mut lines = std::str::from_utf8(head).ok()?.split("\r\n");
         let mut first = lines.next()?.split(' ');
         let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
-        let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
-        Some(Head { method, path, headers })
+        let headers = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            .collect();
+        Some(Head {
+            method,
+            path,
+            headers,
+        })
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The head from the socket, a byte at a time so that nothing after it is taken (a WebSocket's
@@ -460,7 +569,10 @@ impl Head {
             if head.len() >= HEAD_MAX {
                 return Err(true);
             }
-            let left = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(false)?;
+            let left = until
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(false)?;
             s.set_read_timeout(Some(left)).map_err(|_| false)?;
             if s.read(&mut b).map_err(|_| false)? == 0 {
                 return Err(false);
@@ -476,13 +588,20 @@ impl Head {
 /// origin to the browser; its requests carry that name here, and an address cannot be pointed
 /// anywhere else.
 fn host_ok(host: &str) -> bool {
-    let port_ok = |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let port_ok =
+        |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
     // `[v6]` or `[v6]:port`, with nothing else after the bracket
     if let Some(v6) = host.strip_prefix('[') {
-        return v6.split_once(']').is_some_and(|(addr, rest)| addr.parse::<Ipv6Addr>().is_ok() && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port_ok)));
+        return v6.split_once(']').is_some_and(|(addr, rest)| {
+            addr.parse::<Ipv6Addr>().is_ok()
+                && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port_ok))
+        });
     }
-    let (name, port) = host.rsplit_once(':').map_or((host, None), |(name, port)| (name, Some(port)));
-    port.is_none_or(port_ok) && (name.eq_ignore_ascii_case("localhost") || name.parse::<Ipv4Addr>().is_ok())
+    let (name, port) = host
+        .rsplit_once(':')
+        .map_or((host, None), |(name, port)| (name, Some(port)));
+    port.is_none_or(port_ok)
+        && (name.eq_ignore_ascii_case("localhost") || name.parse::<Ipv4Addr>().is_ok())
 }
 
 /// A WebSocket's Origin is this server's own page, or there is none (not a browser).
@@ -495,11 +614,21 @@ fn origin_ok(origin: Option<&str>, host: &str) -> bool {
 /// too long to read), so that the close does not reset the connection under the answer.
 fn respond(s: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
     let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
-    if s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).is_ok() {
+    if s.write_all(head.as_bytes())
+        .and_then(|_| s.write_all(body))
+        .is_ok()
+    {
         let _ = s.shutdown(Shutdown::Write);
         // (until the client closes its side: half a second and a megabyte at most)
-        let (until, mut left, mut buf) = (Instant::now() + Duration::from_millis(500), 1usize << 20, [0u8; 4096]);
-        while let Some(wait) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero() && left > 0) {
+        let (until, mut left, mut buf) = (
+            Instant::now() + Duration::from_millis(500),
+            1usize << 20,
+            [0u8; 4096],
+        );
+        while let Some(wait) = until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero() && left > 0)
+        {
             let _ = s.set_read_timeout(Some(wait));
             match s.read(&mut buf) {
                 Ok(n) if n > 0 => left = left.saturating_sub(n),
@@ -510,7 +639,12 @@ fn respond(s: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
 }
 
 fn refuse(s: &mut TcpStream, status: &str, why: &str) {
-    respond(s, status, "text/plain; charset=utf-8", format!("{why}\n").as_bytes());
+    respond(
+        s,
+        status,
+        "text/plain; charset=utf-8",
+        format!("{why}\n").as_bytes(),
+    );
 }
 
 /// One connection: the page for a GET, or a WebSocket served until it closes. `busy`: MAX_CLIENTS
@@ -525,7 +659,11 @@ fn client(mut s: TcpStream, link: &Link, busy: bool) {
     };
     let host = head.get("host").unwrap_or("");
     if !host_ok(host) {
-        return refuse(&mut s, "403 Forbidden", "fm1-live --remote answers to an address or localhost, not to a name");
+        return refuse(
+            &mut s,
+            "403 Forbidden",
+            "fm1-live --remote answers to an address or localhost, not to a name",
+        );
     }
     if busy {
         return refuse(&mut s, "503 Service Unavailable", &format!("fm1-live --remote serves {MAX_CLIENTS} connections at once, and has them: close one (a page left open in a tab is one)"));
@@ -533,22 +671,39 @@ fn client(mut s: TcpStream, link: &Link, busy: bool) {
     if head.method != "GET" {
         return refuse(&mut s, "405 Method Not Allowed", "GET only");
     }
-    if !head.get("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket")) {
+    if !head
+        .get("upgrade")
+        .is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
+    {
         return match head.path.split('?').next() {
-            Some("/") | Some("/index.html") => respond(&mut s, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
+            Some("/") | Some("/index.html") => respond(
+                &mut s,
+                "200 OK",
+                "text/html; charset=utf-8",
+                PAGE.as_bytes(),
+            ),
             _ => refuse(&mut s, "404 Not Found", "the page is at /"),
         };
     }
     if !origin_ok(head.get("origin"), host) {
         return refuse(&mut s, "403 Forbidden", "fm1-live --remote takes a WebSocket from its own page or from a program, not from another site's page");
     }
-    let Some(key) = head.get("sec-websocket-key") else { return refuse(&mut s, "400 Bad Request", "no Sec-WebSocket-Key") };
+    let Some(key) = head.get("sec-websocket-key") else {
+        return refuse(&mut s, "400 Bad Request", "no Sec-WebSocket-Key");
+    };
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
     if s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes()).is_err() {
         return;
     }
-    let config = WebSocketConfig { max_message_size: Some(MESSAGE_MAX), max_frame_size: Some(MESSAGE_MAX), ..Default::default() };
-    serve(WebSocket::from_raw_socket(s, Role::Server, Some(config)), link);
+    let config = WebSocketConfig {
+        max_message_size: Some(MESSAGE_MAX),
+        max_frame_size: Some(MESSAGE_MAX),
+        ..Default::default()
+    };
+    serve(
+        WebSocket::from_raw_socket(s, Role::Server, Some(config)),
+        link,
+    );
 }
 
 /// A WebSocket until it closes: its calls answered as they come, and with `FM1.streamLcd` on the LCD
@@ -558,10 +713,17 @@ fn client(mut s: TcpStream, link: &Link, busy: bool) {
 fn serve(mut ws: WebSocket<TcpStream>, link: &Link) {
     let mut stream = false;
     let mut shown = None;
-    let (mut frame_at, mut status_at, mut said_at) = (Instant::now(), Instant::now(), Instant::now());
+    let (mut frame_at, mut status_at, mut said_at) =
+        (Instant::now(), Instant::now(), Instant::now());
     loop {
         // (a read that waits: for the next frame's time while streaming, else for the next call)
-        let wait = if stream { FRAME_EVERY.saturating_sub(frame_at.elapsed()).max(Duration::from_millis(1)) } else { STATUS_EVERY };
+        let wait = if stream {
+            FRAME_EVERY
+                .saturating_sub(frame_at.elapsed())
+                .max(Duration::from_millis(1))
+        } else {
+            STATUS_EVERY
+        };
         let _ = ws.get_ref().set_read_timeout(Some(wait));
         match ws.read() {
             Ok(Message::Text(text)) => {
@@ -574,7 +736,11 @@ fn serve(mut ws: WebSocket<TcpStream>, link: &Link) {
             }
             Ok(_) => {}
             // (no message within the wait: WouldBlock on Unix, TimedOut on Windows)
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(_) => return,
         }
         if !stream {
@@ -589,7 +755,10 @@ fn serve(mut ws: WebSocket<TcpStream>, link: &Link) {
         }
         if frame_at.elapsed() >= FRAME_EVERY {
             frame_at = Instant::now();
-            let frame = link.ask(move |m| (shown != Some(m.soc.lcd.revision)).then(|| (m.soc.lcd.revision, m.soc.lcd.fb.clone())));
+            let frame = link.ask(move |m| {
+                (shown != Some(m.soc.lcd.revision))
+                    .then(|| (m.soc.lcd.revision, m.soc.lcd.fb.clone()))
+            });
             if let Some(Some((rev, fb))) = frame {
                 shown = Some(rev);
                 if ws.send(Message::Binary(rgba(&fb))).is_err() {
@@ -599,7 +768,12 @@ fn serve(mut ws: WebSocket<TcpStream>, link: &Link) {
         }
         if status_at.elapsed() >= STATUS_EVERY {
             status_at = Instant::now();
-            if ws.send(Message::Text(json!({"type": "status", "text": link.status()}).to_string())).is_err() {
+            if ws
+                .send(Message::Text(
+                    json!({"type": "status", "text": link.status()}).to_string(),
+                ))
+                .is_err()
+            {
                 return;
             }
         }
@@ -609,11 +783,26 @@ fn serve(mut ws: WebSocket<TcpStream>, link: &Link) {
 /// Listen on `host`:`port` (port 0: one the system picks) and serve from threads of this one's own.
 /// Returns the address it listens on and the emulation thread's end.
 /// `quit`: a headless run's, which `FM1.quit` sets.
-pub fn start(host: IpAddr, port: u16, name: &str, board: Board, leds: Arc<Mutex<[f32; 41]>>, status: Arc<Mutex<String>>, quit: Option<Arc<AtomicBool>>) -> std::io::Result<(SocketAddr, Jobs)> {
+pub fn start(
+    host: IpAddr,
+    port: u16,
+    name: &str,
+    board: Board,
+    leds: Arc<Mutex<[f32; 41]>>,
+    status: Arc<Mutex<String>>,
+    quit: Option<Arc<AtomicBool>>,
+) -> std::io::Result<(SocketAddr, Jobs)> {
     let listener = TcpListener::bind((host, port))?;
     let addr = listener.local_addr()?;
     let (jobs, rx) = mpsc::channel();
-    let link = Link { jobs, name: name.to_string(), board, leds, status, quit };
+    let link = Link {
+        jobs,
+        name: name.to_string(),
+        board,
+        leds,
+        status,
+        quit,
+    };
     std::thread::spawn(move || {
         let (clients, refused) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         for s in listener.incoming() {
@@ -635,7 +824,15 @@ pub fn start(host: IpAddr, port: u16, name: &str, board: Board, leds: Arc<Mutex<
             });
         }
     });
-    Ok((addr, Jobs { asked: rx, share: Share { rest_until: std::cell::Cell::new(Instant::now()) } }))
+    Ok((
+        addr,
+        Jobs {
+            asked: rx,
+            share: Share {
+                rest_until: std::cell::Cell::new(Instant::now()),
+            },
+        },
+    ))
 }
 
 /// A connection's place in a count of MAX_CLIENTS, given back when its thread ends, however it ends.
@@ -660,12 +857,39 @@ mod tests {
 
     #[test]
     fn a_host_is_an_address_or_localhost_and_never_a_name() {
-        for ok in ["127.0.0.1:9000", "127.0.0.1", "localhost:9000", "LOCALHOST", "[::1]:9000", "[::1]", "192.168.1.20:9000", "0.0.0.0:1"] {
+        for ok in [
+            "127.0.0.1:9000",
+            "127.0.0.1",
+            "localhost:9000",
+            "LOCALHOST",
+            "[::1]:9000",
+            "[::1]",
+            "192.168.1.20:9000",
+            "0.0.0.0:1",
+        ] {
             assert!(host_ok(ok), "{ok}");
         }
-        for no in ["", "evil.example:9000", "evil.example", "127.0.0.1.evil.example:9000", "localhost.evil.example", "mac.local:9000", "[evil]:9000",
-                   // an address with something after it, or not written as one
-                   "[::1].evil.example:9000", "[::1", "[::1]9000", "[::1]:", "127.0.0.1:", "127.0.0.1:x", "127.0.0.1:123456", "127.1", "2130706433", "::1", "localhost."] {
+        for no in [
+            "",
+            "evil.example:9000",
+            "evil.example",
+            "127.0.0.1.evil.example:9000",
+            "localhost.evil.example",
+            "mac.local:9000",
+            "[evil]:9000",
+            // an address with something after it, or not written as one
+            "[::1].evil.example:9000",
+            "[::1",
+            "[::1]9000",
+            "[::1]:",
+            "127.0.0.1:",
+            "127.0.0.1:x",
+            "127.0.0.1:123456",
+            "127.1",
+            "2130706433",
+            "::1",
+            "localhost.",
+        ] {
             assert!(!host_ok(no), "{no}");
         }
     }
@@ -675,7 +899,14 @@ mod tests {
         assert!(origin_ok(None, "127.0.0.1:9000"));
         assert!(origin_ok(Some("http://127.0.0.1:9000"), "127.0.0.1:9000"));
         assert!(origin_ok(Some("http://localhost:9000"), "localhost:9000"));
-        for no in ["https://evil.example", "http://127.0.0.1:9001", "http://localhost:9000", "null", "", "https://127.0.0.1:9000"] {
+        for no in [
+            "https://evil.example",
+            "http://127.0.0.1:9001",
+            "http://localhost:9000",
+            "null",
+            "",
+            "https://127.0.0.1:9000",
+        ] {
             assert!(!origin_ok(Some(no), "127.0.0.1:9000"), "{no}");
         }
     }
@@ -695,17 +926,70 @@ mod tests {
     #[test]
     fn a_part_of_the_lcd_is_inside_the_lcd() {
         let r = |v: Value| Rect::from(&v);
-        assert_eq!(r(json!({})), Ok(Rect { x: 0, y: 0, w: 240, h: 240 }));
-        assert_eq!(r(json!({"x": 200, "y": 239})), Ok(Rect { x: 200, y: 239, w: 40, h: 1 }));
-        assert_eq!(r(json!({"x": 10, "y": 20, "w": 230, "h": 220})), Ok(Rect { x: 10, y: 20, w: 230, h: 220 }));
-        for no in [json!({"w": 100000, "h": 100000}), json!({"w": 241}), json!({"x": 240}), json!({"x": 1, "w": 240}), json!({"y": 239, "h": 2}),
-                   json!({"w": 0}), json!({"x": -1}), json!({"h": 1.5}), json!({"w": "240"}), json!({"y": u64::MAX, "h": 2}), json!({"h": u64::MAX})] {
+        assert_eq!(
+            r(json!({})),
+            Ok(Rect {
+                x: 0,
+                y: 0,
+                w: 240,
+                h: 240
+            })
+        );
+        assert_eq!(
+            r(json!({"x": 200, "y": 239})),
+            Ok(Rect {
+                x: 200,
+                y: 239,
+                w: 40,
+                h: 1
+            })
+        );
+        assert_eq!(
+            r(json!({"x": 10, "y": 20, "w": 230, "h": 220})),
+            Ok(Rect {
+                x: 10,
+                y: 20,
+                w: 230,
+                h: 220
+            })
+        );
+        for no in [
+            json!({"w": 100000, "h": 100000}),
+            json!({"w": 241}),
+            json!({"x": 240}),
+            json!({"x": 1, "w": 240}),
+            json!({"y": 239, "h": 2}),
+            json!({"w": 0}),
+            json!({"x": -1}),
+            json!({"h": 1.5}),
+            json!({"w": "240"}),
+            json!({"y": u64::MAX, "h": 2}),
+            json!({"h": u64::MAX}),
+        ] {
             assert!(matches!(r(no.clone()), Err(No::Params(_))), "{no}");
         }
         // the pixels are the rectangle's, row by row
         let fb: Vec<u16> = (0..LCD * LCD).map(|i| i as u16).collect();
-        assert_eq!(Rect { x: 238, y: 1, w: 2, h: 2 }.of(&fb), [478, 479, 718, 719]);
-        assert_eq!(Rect { x: 0, y: 0, w: 240, h: 240 }.of(&fb), fb);
+        assert_eq!(
+            Rect {
+                x: 238,
+                y: 1,
+                w: 2,
+                h: 2
+            }
+            .of(&fb),
+            [478, 479, 718, 719]
+        );
+        assert_eq!(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 240,
+                h: 240
+            }
+            .of(&fb),
+            fb
+        );
     }
 
     #[test]
@@ -717,16 +1001,34 @@ mod tests {
             assert_ne!(lcd_hash(&a), lcd_hash(&b), "pixel {i} = {px:#06x}");
         }
         assert_eq!(lcd_hash(&[]), 0x811c_9dc5);
-        for (raw, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (raw, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(base64_encode(raw.as_bytes()), text);
         }
-        assert_eq!(rgba(&[0xffff, 0x0000, 0xf800]), [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]);
+        assert_eq!(
+            rgba(&[0xffff, 0x0000, 0xf800]),
+            [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]
+        );
     }
 
     /// A link whose jobs nobody runs any more: the machine has halted.
     fn halted_link(board: Board) -> Link {
         let (jobs, _) = mpsc::channel();
-        Link { jobs, name: "Test".into(), board, leds: Arc::new(Mutex::new([0.25; 41])), status: Arc::new(Mutex::new("halted: at 0x1234".into())), quit: None }
+        Link {
+            jobs,
+            name: "Test".into(),
+            board,
+            leds: Arc::new(Mutex::new([0.25; 41])),
+            status: Arc::new(Mutex::new("halted: at 0x1234".into())),
+            quit: None,
+        }
     }
 
     #[test]
@@ -735,70 +1037,198 @@ mod tests {
         let params = |method: &str, p: Value| matches!(call(&link, method, &p), Err(No::Params(_)));
         assert!(params("FM1.pressButton", json!({})));
         assert!(params("FM1.pressButton", json!({"id": 41})));
-        assert!(params("FM1.pressButton", json!({"id": 4294967308u64})), "an id that would wrap to 12");
+        assert!(
+            params("FM1.pressButton", json!({"id": 4294967308u64})),
+            "an id that would wrap to 12"
+        );
         assert!(params("FM1.pressButton", json!({"id": 12, "ms": 0})));
-        assert!(params("FM1.turnEncoder", json!({"encoder": 7, "clicks": 1})), "the FM-1 has 7");
-        assert!(params("FM1.turnEncoder", json!({"encoder": 0, "clicks": 1i64 << 40})));
+        assert!(
+            params("FM1.turnEncoder", json!({"encoder": 7, "clicks": 1})),
+            "the FM-1 has 7"
+        );
+        assert!(params(
+            "FM1.turnEncoder",
+            json!({"encoder": 0, "clicks": 1i64 << 40})
+        ));
         assert!(params("FM1.turnEncoder", json!({"encoder": 0})));
         assert!(params("FM1.sendMidi", json!({"data": [144, 60, 256]})));
         assert!(params("FM1.sendMidi", json!({"data": [144, -1]})));
-        assert!(params("FM1.sendMidi", json!({"data": vec![0; MIDI_MAX + 1]})));
+        assert!(params(
+            "FM1.sendMidi",
+            json!({"data": vec![0; MIDI_MAX + 1]})
+        ));
         assert!(params("FM1.sendMidi", json!({"data": "90 3c 64"})));
         assert!(params("FM1.getLcd", json!({"w": 100000, "h": 100000})));
         assert!(params("FM1.lcdHash", json!({"x": 240})));
         assert_eq!(call(&link, "FM1.nothing", &json!({})), Err(No::Method));
         // a run with a window is closed by its user
-        assert!(matches!(call(&link, "FM1.quit", &json!({})), Err(No::Refused(_))));
+        assert!(matches!(
+            call(&link, "FM1.quit", &json!({})),
+            Err(No::Refused(_))
+        ));
         let quit = Arc::new(AtomicBool::new(false));
-        assert_eq!(call(&Link { quit: Some(quit.clone()), ..link.clone() }, "FM1.quit", &json!({})), Ok(json!({})));
+        assert_eq!(
+            call(
+                &Link {
+                    quit: Some(quit.clone()),
+                    ..link.clone()
+                },
+                "FM1.quit",
+                &json!({})
+            ),
+            Ok(json!({}))
+        );
         assert!(quit.load(Ordering::Relaxed));
         // an SMK-37 has more of both
         let smk = halted_link(Board::Smk37);
-        assert_eq!(call(&smk, "FM1.turnEncoder", &json!({"encoder": 7, "clicks": 1})), Err(No::Halted("halted: at 0x1234".into())));
-        assert_eq!(call(&smk, "FM1.pressButton", &json!({"id": 54})), Err(No::Halted("halted: at 0x1234".into())));
-        assert!(matches!(call(&smk, "FM1.pressButton", &json!({"id": 55})), Err(No::Params(_))));
+        assert_eq!(
+            call(&smk, "FM1.turnEncoder", &json!({"encoder": 7, "clicks": 1})),
+            Err(No::Halted("halted: at 0x1234".into()))
+        );
+        assert_eq!(
+            call(&smk, "FM1.pressButton", &json!({"id": 54})),
+            Err(No::Halted("halted: at 0x1234".into()))
+        );
+        assert!(matches!(
+            call(&smk, "FM1.pressButton", &json!({"id": 55})),
+            Err(No::Params(_))
+        ));
     }
 
     #[test]
     fn a_halted_machine_says_so() {
         let link = halted_link(Board::Fm1);
-        assert_eq!(call(&link, "FM1.getInfo", &json!({})), Ok(json!({"firmware": "Test", "status": "halted: at 0x1234", "halted": true})));
-        assert_eq!(call(&link, "FM1.getEngineState", &json!({})), Ok(json!({"halted": true})));
-        assert_eq!(call(&link, "FM1.lcdRevision", &json!({})), Err(No::Halted("halted: at 0x1234".into())));
-        assert_eq!(call(&link, "FM1.pressButton", &json!({"id": 12})), Err(No::Halted("halted: at 0x1234".into())));
+        assert_eq!(
+            call(&link, "FM1.getInfo", &json!({})),
+            Ok(json!({"firmware": "Test", "status": "halted: at 0x1234", "halted": true}))
+        );
+        assert_eq!(
+            call(&link, "FM1.getEngineState", &json!({})),
+            Ok(json!({"halted": true}))
+        );
+        assert_eq!(
+            call(&link, "FM1.lcdRevision", &json!({})),
+            Err(No::Halted("halted: at 0x1234".into()))
+        );
+        assert_eq!(
+            call(&link, "FM1.pressButton", &json!({"id": 12})),
+            Err(No::Halted("halted: at 0x1234".into()))
+        );
         // the LEDs are the last the window drew
-        assert_eq!(call(&link, "FM1.getLeds", &json!({})).unwrap()["leds"].as_array().unwrap().len(), 41);
-        assert_eq!(call(&halted_link(Board::Smk37), "FM1.getLeds", &json!({})).unwrap()["leds"].as_array().unwrap().len(), smk::NLED);
+        assert_eq!(
+            call(&link, "FM1.getLeds", &json!({})).unwrap()["leds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            41
+        );
+        assert_eq!(
+            call(&halted_link(Board::Smk37), "FM1.getLeds", &json!({})).unwrap()["leds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            smk::NLED
+        );
     }
 
     #[test]
     fn a_message_is_a_call_with_its_answer_or_an_input_without_one() {
         let link = halted_link(Board::Fm1);
         let mut stream = false;
-        let got = |text: &str, stream: &mut bool| answer(&link, text, stream).map(|s| serde_json::from_str::<Value>(&s).unwrap());
-        assert_eq!(got(r#"{"jsonrpc":"2.0","id":7,"method":"FM1.getEngineState"}"#, &mut stream), Some(json!({"jsonrpc": "2.0", "id": 7, "result": {"halted": true}})));
-        assert_eq!(got(r#"{"id":"a","method":"FM1.nothing","params":{}}"#, &mut stream), Some(json!({"jsonrpc": "2.0", "id": "a", "error": {"code": -32601, "message": "no such method"}})));
-        assert_eq!(got("{not json", &mut stream).unwrap()["error"]["code"], -32700);
-        assert_eq!(got(r#"{"id":1,"method":"FM1.getLcd","params":{"w":100000}}"#, &mut stream).unwrap()["error"]["code"], -32602);
+        let got = |text: &str, stream: &mut bool| {
+            answer(&link, text, stream).map(|s| serde_json::from_str::<Value>(&s).unwrap())
+        };
+        assert_eq!(
+            got(
+                r#"{"jsonrpc":"2.0","id":7,"method":"FM1.getEngineState"}"#,
+                &mut stream
+            ),
+            Some(json!({"jsonrpc": "2.0", "id": 7, "result": {"halted": true}}))
+        );
+        assert_eq!(
+            got(
+                r#"{"id":"a","method":"FM1.nothing","params":{}}"#,
+                &mut stream
+            ),
+            Some(
+                json!({"jsonrpc": "2.0", "id": "a", "error": {"code": -32601, "message": "no such method"}})
+            )
+        );
+        assert_eq!(
+            got("{not json", &mut stream).unwrap()["error"]["code"],
+            -32700
+        );
+        assert_eq!(
+            got(
+                r#"{"id":1,"method":"FM1.getLcd","params":{"w":100000}}"#,
+                &mut stream
+            )
+            .unwrap()["error"]["code"],
+            -32602
+        );
         // the stream is the connection's: on and off with no machine asked
-        assert_eq!(got(r#"{"id":2,"method":"FM1.streamLcd","params":{"on":true}}"#, &mut stream).unwrap()["result"], json!({}));
+        assert_eq!(
+            got(
+                r#"{"id":2,"method":"FM1.streamLcd","params":{"on":true}}"#,
+                &mut stream
+            )
+            .unwrap()["result"],
+            json!({})
+        );
         assert!(stream);
-        assert_eq!(got(r#"{"id":3,"method":"FM1.streamLcd","params":{}}"#, &mut stream).unwrap()["error"]["code"], -32602);
+        assert_eq!(
+            got(
+                r#"{"id":3,"method":"FM1.streamLcd","params":{}}"#,
+                &mut stream
+            )
+            .unwrap()["error"]["code"],
+            -32602
+        );
         assert!(stream);
-        assert_eq!(got(r#"{"id":4,"method":"FM1.streamLcd","params":{"on":false}}"#, &mut stream).unwrap()["result"], json!({}));
+        assert_eq!(
+            got(
+                r#"{"id":4,"method":"FM1.streamLcd","params":{"on":false}}"#,
+                &mut stream
+            )
+            .unwrap()["result"],
+            json!({})
+        );
         assert!(!stream);
         // input events: taken or not, never answered
-        for text in [r#"{"type":"key","id":12,"down":true}"#, r#"{"type":"key","id":300,"down":true}"#, r#"{"type":"enc","enc":3,"clicks":5}"#,
-                     r#"{"type":"midi","data":[144,60,100]}"#, r#"{"type":"other"}"#] {
+        for text in [
+            r#"{"type":"key","id":12,"down":true}"#,
+            r#"{"type":"key","id":300,"down":true}"#,
+            r#"{"type":"enc","enc":3,"clicks":5}"#,
+            r#"{"type":"midi","data":[144,60,100]}"#,
+            r#"{"type":"other"}"#,
+        ] {
             assert_eq!(got(text, &mut stream), None, "{text}");
         }
         // a call without an id is a notification: done (the stream is on after it), not answered
-        assert_eq!(got(r#"{"method":"FM1.streamLcd","params":{"on":true}}"#, &mut stream), None);
+        assert_eq!(
+            got(
+                r#"{"method":"FM1.streamLcd","params":{"on":true}}"#,
+                &mut stream
+            ),
+            None
+        );
         assert!(stream);
         assert_eq!(got(r#"{"method":"FM1.nothing"}"#, &mut stream), None);
         // what is not a call says so: nothing to call, a method that is no name, a batch
-        for text in ["{}", "7", "[]", r#"{"id":5,"method":7}"#, r#"[{"id":1,"method":"FM1.getInfo"}]"#] {
-            assert_eq!(got(text, &mut stream), Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "not a call: an object with a method, one a message (no batches)"}})), "{text}");
+        for text in [
+            "{}",
+            "7",
+            "[]",
+            r#"{"id":5,"method":7}"#,
+            r#"[{"id":1,"method":"FM1.getInfo"}]"#,
+        ] {
+            assert_eq!(
+                got(text, &mut stream),
+                Some(
+                    json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "not a call: an object with a method, one a message (no batches)"}})
+                ),
+                "{text}"
+            );
         }
     }
 
@@ -806,7 +1236,9 @@ mod tests {
     fn jobs_without_end_get_their_share_of_the_thread_and_no_more() {
         // a job that takes 50 us, and always another one waiting; the thread visits as the
         // emulation's does, with nothing of its own to do in between
-        let share = Share { rest_until: std::cell::Cell::new(Instant::now()) };
+        let share = Share {
+            rest_until: std::cell::Cell::new(Instant::now()),
+        };
         let (mut jobs, mut in_jobs) = (0u32, Duration::ZERO);
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_millis(200) {
@@ -823,9 +1255,15 @@ mod tests {
         let part = in_jobs.as_secs_f64() / t0.elapsed().as_secs_f64();
         // (a tenth, and what a thread put aside in the middle of a job adds to it: a busy runner)
         assert!(jobs > 50, "{jobs} jobs in 200 ms");
-        assert!(part < 0.35, "the jobs had {:.0}% of the thread", part * 100.0);
+        assert!(
+            part < 0.35,
+            "the jobs had {:.0}% of the thread",
+            part * 100.0
+        );
         // one job, and none waiting: it is run at the visit it arrives at
-        let share = Share { rest_until: std::cell::Cell::new(Instant::now()) };
+        let share = Share {
+            rest_until: std::cell::Cell::new(Instant::now()),
+        };
         let mut waiting = 1;
         share.visit(|| std::mem::take(&mut waiting) == 1);
         assert_eq!(waiting, 0);

@@ -43,15 +43,20 @@ use panel::{Ctl, ENCS, H, W};
 
 #[path = "../../fm1-emu/src/buildinfo.rs"]
 mod buildinfo;
-mod fit;
+mod ctl;
 #[cfg(windows)]
 mod exclusive;
-mod ctl;
+mod firmware;
+mod fit;
+#[cfg(target_os = "linux")]
+mod gamepad;
 mod labels;
 mod panel;
-mod remote;
-mod wav;
 mod panel_smk;
+mod remote;
+#[cfg(target_os = "linux")]
+mod touch;
+mod wav;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -107,7 +112,13 @@ struct AudioTarget {
 
 impl AudioTarget {
     fn new(floor: f64, now: Instant) -> AudioTarget {
-        AudioTarget { ms: floor, floor, low: floor, calm_since: now, probe: None }
+        AudioTarget {
+            ms: floor,
+            floor,
+            low: floor,
+            calm_since: now,
+            probe: None,
+        }
     }
 
     /// One look at the device: `underran` since the last.
@@ -119,7 +130,9 @@ impl AudioTarget {
                 }
             }
             self.calm_since = now;
-            self.ms = (self.ms + AUDIO_TARGET_STEP_MS).min(AUDIO_TARGET_MAX_MS.max(self.floor)).max(self.low);
+            self.ms = (self.ms + AUDIO_TARGET_STEP_MS)
+                .min(AUDIO_TARGET_MAX_MS.max(self.floor))
+                .max(self.low);
         } else if self.ms > self.low && now.duration_since(self.calm_since) >= AUDIO_TARGET_CALM {
             let down = ((self.ms - self.low) / 4.0).max(AUDIO_TARGET_STEP_MS / 2.0);
             self.probe = Some((self.ms, now));
@@ -181,38 +194,26 @@ struct Opts {
     host: Option<std::net::IpAddr>,
     /// --headless: no window, no sound and no MIDI inputs; --remote is the way in
     headless: bool,
+    /// --fw-sync [id...]: fetch/update firmware catalog + packages, then exit
+    fw_sync: Option<Option<String>>,
+    /// --touch-probe: print where raw touches land (a diagnostics for the touch mapping), then stop
+    touch_probe: bool,
 }
 
-/// The firmware catalog web/firmwares.json as (id, name, version, package path): each package is
-/// reference/firmwares/<id>.fwsc (tools/fetch_firmwares.mjs), booted as the page boots it. A small
-/// scan for the string fields, enough for this file; no JSON dependency.
+/// The firmware catalog (local checkout or cached user data dir).
 fn catalog() -> Vec<(String, String, String, String)> {
-    let Ok(text) = std::fs::read_to_string("web/firmwares.json") else { return Vec::new() };
-    let field = |obj: &str, key: &str| -> Option<String> {
-        let at = obj.find(&format!("\"{key}\": \""))? + key.len() + 5;
-        Some(obj[at..at + obj[at..].find('"')?].to_string())
-    };
-    text.split("{ \"id\"").skip(1).filter_map(|chunk| {
-        let obj = format!("{{ \"id\"{chunk}");
-        if obj.contains("\"byo\": true") {
-            return None; // M-VAVE's own, brought by the user: --fwsc FM-1.fwsc
-        }
-        let id = field(&obj, "id")?;
-        let path = format!("reference/firmwares/{id}.fwsc");
-        Some((id, field(&obj, "name")?, field(&obj, "version")?, path))
-    }).collect()
+    firmware::catalog_entries()
+        .into_iter()
+        .map(|(id, name, ver, path, _url)| (id, name, ver, path))
+        .collect()
 }
 
-/// `--fw ID`: the catalog's firmware `want` as (the window's title, its package), or what to say:
-/// the catalog is read from the current directory, so outside a checkout there is none.
-fn catalog_pick(cat: Vec<(String, String, String, String)>, want: &str) -> Result<(String, String), String> {
-    if cat.is_empty() {
-        return Err("--fw: no firmware catalog here: web/firmwares.json is looked for in the current directory, so --fw \
-                    works from the top of a checkout (anywhere else: --fwsc FILE)".into());
-    }
-    let (_, name, ver, path) = cat.into_iter().find(|f| f.0 == want)
-        .ok_or_else(|| format!("--fw: no firmware {want:?} in web/firmwares.json (--fw list lists them)"))?;
-    Ok((format!("{name} {ver}"), path))
+/// `--fw ID`: resolve + auto-download the package if missing.
+fn catalog_pick(
+    _cat: Vec<(String, String, String, String)>,
+    want: &str,
+) -> Result<(String, String), String> {
+    firmware::ensure_firmware(want)
 }
 
 fn parse() -> Option<Opts> {
@@ -231,17 +232,46 @@ fn check_opts(o: &Opts) -> Result<(), String> {
         return Err("--host and --headless need --remote PORT (the address it listens on; a run with nothing but it)".into());
     }
     if o.remote.is_some() && (o.shot.is_some() || o.bench.is_some()) {
-        return Err("--remote is for the live run: --shot and --bench take their input from FM1_BENCH_KEYS".into());
+        return Err(
+            "--remote is for the live run: --shot and --bench take their input from FM1_BENCH_KEYS"
+                .into(),
+        );
     }
     Ok(())
 }
 
 fn parse_args(a: Vec<String>) -> Option<Opts> {
-    let mut o = Opts { bin: "work/felucca_xip.bin".into(), entry: 0x0200_0120, mhz: 240, bench: None, shot: None,
-                       record: None, lcd_only: false, name: "Felucca".into(), fwsc: None, syx: None, midi: "all".into(), midi_ch: 0,
-                       flaky_core1: None, cpu1_survives: false, seed: None, flash: None, usb: false, theme: "default".into(),
-                       flash_part: fm1_soc::FlashPart::P25q80, latency_ms: AUDIO_TARGET_DEFAULT_MS, buffer: None, exclusive: false,
-                       map: "auto".into(), midi_log: false, remote: None, host: None, headless: false };
+    let mut o = Opts {
+        bin: "work/felucca_xip.bin".into(),
+        entry: 0x0200_0120,
+        mhz: 240,
+        bench: None,
+        shot: None,
+        record: None,
+        lcd_only: false,
+        name: "Felucca".into(),
+        fwsc: None,
+        syx: None,
+        midi: "all".into(),
+        midi_ch: 0,
+        flaky_core1: None,
+        cpu1_survives: false,
+        seed: None,
+        flash: None,
+        usb: false,
+        theme: "default".into(),
+        flash_part: fm1_soc::FlashPart::P25q80,
+        latency_ms: AUDIO_TARGET_DEFAULT_MS,
+        buffer: None,
+        exclusive: false,
+        map: "auto".into(),
+        midi_log: false,
+        remote: None,
+        host: None,
+        headless: false,
+        fw_sync: None,
+        touch_probe: false,
+    };
     let mut i = 1;
     while i < a.len() {
         if a[i] == "--usb" {
@@ -264,6 +294,11 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
             i += 1;
             continue;
         }
+        if a[i] == "--touch-probe" {
+            o.touch_probe = true;
+            i += 1;
+            continue;
+        }
         if a[i] == "--lcd-only" {
             o.lcd_only = true;
             i += 1;
@@ -272,54 +307,106 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         match a[i].as_str() {
             "--bin" => {
                 o.bin = a.get(i + 1)?.clone();
-                o.name = o.bin.rsplit('/').next().unwrap_or("").trim_end_matches(".bin").trim_end_matches(".xip").to_string();
+                o.name = o
+                    .bin
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(".bin")
+                    .trim_end_matches(".xip")
+                    .to_string();
             }
             "--fw" => {
                 // a firmware from web/firmwares.json by id (`--fw list` lists them)
-                let want = a.get(i + 1)?;
-                let cat = catalog();
-                if want == "list" && !cat.is_empty() {
+                let want = a.get(i + 1)?.clone();
+                if want == "sync" || want == "update" {
+                    o.fw_sync = Some(None);
+                    i += 2;
+                    continue;
+                }
+                let mut cat = catalog();
+                if want == "list" {
+                    if cat.is_empty() {
+                        let _ = firmware::refresh_catalog(true);
+                        cat = catalog();
+                    }
                     for (id, name, ver, path) in &cat {
-                        let have = if std::path::Path::new(path).exists() { "" } else { "  (missing: node tools/fetch_firmwares.mjs)" };
+                        let have = if std::path::Path::new(path).exists() {
+                            ""
+                        } else {
+                            "  (missing: will download on select)"
+                        };
                         println!("{id:14} {name} {ver}{have}");
                     }
                     std::process::exit(0);
                 }
-                let (name, path) = catalog_pick(cat, want).unwrap_or_else(|e| {
+                let (name, path) = catalog_pick(cat, &want).unwrap_or_else(|e| {
                     eprintln!("error: {e}");
                     std::process::exit(2);
                 });
                 o.fwsc = Some(path);
                 o.name = name;
             }
+            "--fw-sync" => {
+                o.fw_sync = Some(a.get(i + 1).cloned());
+            }
             "--fwsc" => {
                 let path = a.get(i + 1)?;
                 o.fwsc = Some(path.clone());
                 // (the window's title: the package's name, `FM-1` for M-VAVE's own FM-1.fwsc)
-                o.name = std::path::Path::new(path).file_stem().map_or("".into(), |s| s.to_string_lossy().into_owned());
+                o.name = std::path::Path::new(path)
+                    .file_stem()
+                    .map_or("".into(), |s| s.to_string_lossy().into_owned());
             }
             "--syx" => o.syx = Some(a.get(i + 1)?.clone()),
             "--midi" => o.midi = a.get(i + 1)?.clone(),
             "--midi-ch" => o.midi_ch = a.get(i + 1)?.parse().ok().filter(|c| *c <= 16)?,
-            "--entry" => o.entry = u32::from_str_radix(a.get(i + 1)?.trim_start_matches("0x"), 16).ok()?,
+            "--entry" => {
+                o.entry = u32::from_str_radix(a.get(i + 1)?.trim_start_matches("0x"), 16).ok()?
+            }
             "--mhz" => o.mhz = a.get(i + 1)?.parse().ok()?,
             "--bench" => o.bench = Some(a.get(i + 1)?.parse().ok()?),
             "--shot" => o.shot = Some(a.get(i + 1)?.parse().ok()?),
-            "--flaky-core1" => o.flaky_core1 = Some(a.get(i + 1)?.parse::<f64>().ok().filter(|r| (0.0..=1.0).contains(r))?),
+            "--flaky-core1" => {
+                o.flaky_core1 = Some(
+                    a.get(i + 1)?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|r| (0.0..=1.0).contains(r))?,
+                )
+            }
             "--seed" => o.seed = Some(a.get(i + 1)?.parse().ok()?),
-            "--cpu1-survives" => { o.cpu1_survives = true; i -= 1; }
+            "--cpu1-survives" => {
+                o.cpu1_survives = true;
+                i -= 1;
+            }
             "--flash" => o.flash = Some(a.get(i + 1)?.clone()),
             "--theme" => o.theme = a.get(i + 1)?.clone(),
             "--flash-chip" => o.flash_part = fm1_soc::FlashPart::parse(a.get(i + 1)?)?,
             "--record" => o.record = Some(a.get(i + 1)?.clone()),
-            "--latency" => o.latency_ms = a.get(i + 1)?.parse::<f64>().ok().filter(|v| (1.0..=500.0).contains(v))?,
-            "--buffer" => o.buffer = Some(a.get(i + 1)?.parse().ok().filter(|v| (16..=8192).contains(v))?),
+            "--latency" => {
+                o.latency_ms = a
+                    .get(i + 1)?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| (1.0..=500.0).contains(v))?
+            }
+            "--buffer" => {
+                o.buffer = Some(
+                    a.get(i + 1)?
+                        .parse()
+                        .ok()
+                        .filter(|v| (16..=8192).contains(v))?,
+                )
+            }
             "--map" => o.map = a.get(i + 1)?.clone(),
             "--remote" => o.remote = Some(a.get(i + 1)?.parse().ok()?),
-            "--host" => o.host = Some(match a.get(i + 1)?.as_str() {
-                "localhost" => std::net::Ipv4Addr::LOCALHOST.into(),
-                addr => addr.parse().ok()?,
-            }),
+            "--host" => {
+                o.host = Some(match a.get(i + 1)?.as_str() {
+                    "localhost" => std::net::Ipv4Addr::LOCALHOST.into(),
+                    addr => addr.parse().ok()?,
+                })
+            }
             _ => return None,
         }
         i += 2;
@@ -384,7 +471,10 @@ struct FlagAudit {
 
 impl FlagAudit {
     fn use_at(&mut self, cpu: &mut Cpu, soc: &mut Soc, pc: u32) -> Option<fm1_core::FlagUse> {
-        *self.uses.entry(pc).or_insert_with(|| cpu.flag_audit(soc, pc))
+        *self
+            .uses
+            .entry(pc)
+            .or_insert_with(|| cpu.flag_audit(soc, pc))
     }
 
     fn step(&mut self, pc: u32, u: Option<fm1_core::FlagUse>, flags: (u32, u32), sp: (u32, u32)) {
@@ -405,11 +495,22 @@ impl FlagAudit {
             self.reads += 1;
             let read = (0..4).filter(|b| u.reads >> b & 1 != 0);
             let far = read.clone().map(|b| self.since[b]).max().unwrap_or(0);
-            self.dist[match far { 0..=1 => 0, 2..=8 => 1, 9..=32 => 2, 33..=256 => 3, _ => 4 }] += 1;
+            self.dist[match far {
+                0..=1 => 0,
+                2..=8 => 1,
+                9..=32 => 2,
+                33..=256 => 3,
+                _ => 4,
+            }] += 1;
             for b in read {
-                let Some((w, dropped, ws)) = self.last[b] else { continue };
+                let Some((w, dropped, ws)) = self.last[b] else {
+                    continue;
+                };
                 if dropped {
-                    let e = self.stale.entry((w, pc, ['V', 'C', 'Z', 'N'][b])).or_insert((0, 0, ws, u.syntax));
+                    let e = self
+                        .stale
+                        .entry((w, pc, ['V', 'C', 'Z', 'N'][b]))
+                        .or_insert((0, 0, ws, u.syntax));
                     e.0 += 1;
                     e.1 = e.1.max(self.since[b]);
                 }
@@ -417,7 +518,10 @@ impl FlagAudit {
                     if self.since[b] == 1 {
                         self.if_next += 1;
                     } else {
-                        *self.if_other.entry((ws, self.since[b].min(1000))).or_insert(0) += 1;
+                        *self
+                            .if_other
+                            .entry((ws, self.since[b].min(1000)))
+                            .or_insert(0) += 1;
                     }
                 }
             }
@@ -436,9 +540,13 @@ impl FlagAudit {
         let stale: Vec<String> = self.stale.iter().map(|((w, r, flag), (n, far, ws, rs))| {
             format!("{{\"writer\": \"{w:#010x}\", \"reader\": \"{r:#010x}\", \"flag\": \"{flag}\", \"reads\": {n}, \"farthest\": {far}, \"writer_syntax\": {ws:?}, \"reader_syntax\": {rs:?}}}")
         }).collect();
-        let other: Vec<String> = self.if_other.iter().map(|((ws, d), n)| {
-            format!("{{\"writer_syntax\": {ws:?}, \"distance\": {d}, \"reads\": {n}}}")
-        }).collect();
+        let other: Vec<String> = self
+            .if_other
+            .iter()
+            .map(|((ws, d), n)| {
+                format!("{{\"writer_syntax\": {ws:?}, \"distance\": {d}, \"reads\": {n}}}")
+            })
+            .collect();
         format!("{{\"steps\": {}, \"reads\": {}, \"distance\": {:?}, \"stale\": [{}], \"if_right_after\": {}, \"if_other\": [{}]}}\n",
                 self.steps, self.reads, self.dist, stale.join(", "), self.if_next, other.join(", "))
     }
@@ -450,8 +558,9 @@ impl Machine {
             Some(path) => {
                 let syx = o.syx.as_ref().map(std::fs::read).transpose()?;
                 let pkg = std::fs::read(path)?;
-                let st = fm1_soc::stock_from_package(&pkg, syx.as_deref())
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{path}: {e}")))?;
+                let st = fm1_soc::stock_from_package(&pkg, syx.as_deref()).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{path}: {e}"))
+                })?;
                 Some(st)
             }
             None => None,
@@ -481,10 +590,17 @@ impl Machine {
             m.cpu.isa_hist = Some(Default::default());
         }
         let soc = &mut m.soc;
-        if let Some(path) = o.flash.as_ref().filter(|p| std::path::Path::new(p).exists()) {
+        if let Some(path) = o
+            .flash
+            .as_ref()
+            .filter(|p| std::path::Path::new(p).exists())
+        {
             let f = std::fs::read(path)?;
             if f.len() != fm1_soc::FLASH_SIZE {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{path}: not a {} byte flash image", fm1_soc::FLASH_SIZE)));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{path}: not a {} byte flash image", fm1_soc::FLASH_SIZE),
+                ));
             }
             // (through the SFC as the loader leaves it, and again when the firmware sets its window)
             soc.restore_flash(&f);
@@ -492,12 +608,26 @@ impl Machine {
         if o.usb {
             soc.usb_plug();
         }
-        let skip_log = std::env::var("FM1_SKIP_LOG").ok().map(|_| Default::default());
+        let skip_log = std::env::var("FM1_SKIP_LOG")
+            .ok()
+            .map(|_| Default::default());
         let blocks = std::env::var("FM1_NO_BLOCKS").is_err();
-        let watch_call = std::env::var("FM1_WATCH_LEDPUT").ok().and_then(|v| v.parse().ok()).map(|ms| (0x0201_ad60u32, ms));
+        let watch_call = std::env::var("FM1_WATCH_LEDPUT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(|ms| (0x0201_ad60u32, ms));
         let blocks = blocks && watch_call.is_none();
         let flag_audit = std::env::var_os("FM1_FLAG_AUDIT").map(|_| FlagAudit::default());
-        Ok(Self { m, skip_log, blocks, watch_call, watch_hits: 0, flag_audit, heard: Default::default(), held: Default::default() })
+        Ok(Self {
+            m,
+            skip_log,
+            blocks,
+            watch_call,
+            watch_hits: 0,
+            flag_audit,
+            heard: Default::default(),
+            held: Default::default(),
+        })
     }
 
     /// Run n instructions of cpu0, and of cpu1 alongside once it is running
@@ -523,14 +653,25 @@ impl Machine {
             // (as run_blocks: the PC limits, the interrupt due, the exception taken once)
             machine::cpu0_between(&mut self.m.cpu, &mut self.m.soc);
             if let Some((bpc, after)) = self.watch_call {
-                if self.cpu.pc == bpc && self.cpu.regs[2] != 0 && self.soc.periph.ms() >= after && self.watch_hits < 60 {
+                if self.cpu.pc == bpc
+                    && self.cpu.regs[2] != 0
+                    && self.soc.periph.ms() >= after
+                    && self.watch_hits < 60
+                {
                     self.watch_hits += 1;
-                    println!("led_put(arr {:#x}, id {}, on {}) from {:#010x}", self.cpu.regs[0], self.cpu.regs[1], self.cpu.regs[2], self.cpu.rets);
+                    println!(
+                        "led_put(arr {:#x}, id {}, on {}) from {:#010x}",
+                        self.cpu.regs[0], self.cpu.regs[1], self.cpu.regs[2], self.cpu.rets
+                    );
                 }
             }
             let (pc, sk) = (self.cpu.pc, self.soc.periph.skipped);
             let audit = match self.flag_audit.as_mut() {
-                Some(a) => Some((a.use_at(&mut self.m.cpu, &mut self.m.soc, pc), self.m.cpu.flags, self.m.cpu.sp)),
+                Some(a) => Some((
+                    a.use_at(&mut self.m.cpu, &mut self.m.soc, pc),
+                    self.m.cpu.flags,
+                    self.m.cpu.sp,
+                )),
                 None => None,
             };
             machine::cpu0_step(&mut self.m.cpu, &mut self.m.soc)?;
@@ -622,8 +763,14 @@ fn load_error(o: &Opts, e: &std::io::Error) -> String {
     }
     let firmware = o.fwsc.as_ref().unwrap_or(&o.bin);
     let unread = |p: &&String| std::fs::read(p.as_str()).is_err();
-    let which = [o.syx.as_ref().filter(|_| o.fwsc.is_some()), Some(firmware)].into_iter().flatten().find(unread)
-        .or(o.flash.as_ref().filter(|p| std::path::Path::new(p.as_str()).exists() && unread(p)))
+    let which = [o.syx.as_ref().filter(|_| o.fwsc.is_some()), Some(firmware)]
+        .into_iter()
+        .flatten()
+        .find(unread)
+        .or(o
+            .flash
+            .as_ref()
+            .filter(|p| std::path::Path::new(p.as_str()).exists() && unread(p)))
         .unwrap_or(firmware);
     format!("cannot read {which}: {e}")
 }
@@ -631,7 +778,10 @@ fn load_error(o: &Opts, e: &std::io::Error) -> String {
 fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     let mut m = match Machine::new(o) {
         Ok(m) => m,
-        Err(e) => { eprintln!("{}", load_error(o, &e)); std::process::exit(1); },
+        Err(e) => {
+            eprintln!("{}", load_error(o, &e));
+            std::process::exit(1);
+        }
     };
     usb_audio_arm(&mut m);
     if std::env::var("FM1_BENCH_NOKEYS").is_ok() {
@@ -640,11 +790,18 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     } else {
         for (at, id) in [(800, 21), (900, 25), (1000, 28)] {
             let at = m.soc.periph.cycle_of_ms(at);
-            m.soc.periph.script.push_back((at, Action::Key { id, down: true }));
+            m.soc
+                .periph
+                .script
+                .push_back((at, Action::Key { id, down: true }));
         }
     }
     m.cpu.profile = std::env::var("FM1_BENCH_ROUTES").is_ok();
-    let warmup = std::env::var("FM1_WARMUP_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(1000).min(ms.saturating_sub(1));
+    let warmup = std::env::var("FM1_WARMUP_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1000)
+        .min(ms.saturating_sub(1));
     let mut steady = None;
     let t = Instant::now();
     let mut insns = 0u64;
@@ -658,7 +815,10 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     // the firmware starts its DAC), so frame 0 and sample 0 are the same instant
     let film: Option<(String, u64)> = std::env::var("FM1_BENCH_FRAMES").ok().map(|v| {
         let (dir, step) = v.split_once(',').unwrap_or((&v, "40"));
-        (dir.to_string(), step.parse().ok().filter(|&s| s > 0).unwrap_or(40))
+        (
+            dir.to_string(),
+            step.parse().ok().filter(|&s| s > 0).unwrap_or(40),
+        )
     });
     let (mut next_frame, mut nframes) = (0u64, 0u32);
     if let Some((dir, _)) = &film {
@@ -674,7 +834,13 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
                 // (as the live panel shows them: a dim LED does not flicker in a film either)
                 let leds = m.soc.periph.led_shown();
                 let down = m.soc.periph.keys_down;
-                if let Err(e) = write_panel(&mut m, &down, &leds, &format!("{dir}/{nframes:06}.ppm"), theme) {
+                if let Err(e) = write_panel(
+                    &mut m,
+                    &down,
+                    &leds,
+                    &format!("{dir}/{nframes:06}.ppm"),
+                    theme,
+                ) {
                     eprintln!("{dir}: {e}");
                     std::process::exit(1);
                 }
@@ -710,7 +876,13 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
         insns += 100_000;
         if std::env::var_os("FM1_BENCH_TRACE").is_some() {
             // a checkpoint to diff between runs (JIT against the interpreter)
-            eprintln!("cp {insns} cyc {} pc {:#010x} sp {:#x} r {:x?}", m.soc.periph.cycles, m.cpu.pc, m.cpu.sp, &m.cpu.regs[..8]);
+            eprintln!(
+                "cp {insns} cyc {} pc {:#010x} sp {:#x} r {:x?}",
+                m.soc.periph.cycles,
+                m.cpu.pc,
+                m.cpu.sp,
+                &m.cpu.regs[..8]
+            );
         }
     }
     if sample {
@@ -722,9 +894,13 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
         }
     }
     let wall = t.elapsed().as_secs_f64();
-    let steady_rt = steady.map(|(t, start)| (m.soc.periph.ms() - start) as f64 / 1000.0 / t.elapsed().as_secs_f64());
+    let steady_rt = steady
+        .map(|(t, start)| (m.soc.periph.ms() - start) as f64 / 1000.0 / t.elapsed().as_secs_f64());
     let frames = m.soc.periph.audio.len() / 2;
-    println!("steady: {:?}x real time; {frames} real audio frames", steady_rt);
+    println!(
+        "steady: {:?}x real time; {frames} real audio frames",
+        steady_rt
+    );
     let starved = m.soc.refill.starved;
     println!("starved: {starved} audio halves the firmware did not refill in time");
     if let Ok(path) = std::env::var("FM1_BENCH_JSON") {
@@ -733,22 +909,43 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
             steady_rt.map_or_else(|| "null".to_owned(), |v| v.to_string()));
         std::fs::write(path, json).expect("write benchmark JSON");
     }
-    println!("icache: {} decodes for {} instructions", m.cpu.decodes, insns);
+    println!(
+        "icache: {} decodes for {} instructions",
+        m.cpu.decodes, insns
+    );
     if let (Some(path), Some(a)) = (std::env::var_os("FM1_FLAG_AUDIT"), m.flag_audit.as_ref()) {
         let _ = std::fs::write(&path, a.report());
     }
     if let Some(c1) = &m.cpu1 {
-        println!("cpu1: {} instructions ({:.1} M per emulated s)", c1.insn_count, c1.insn_count as f64 / 1e3 / ms as f64);
+        println!(
+            "cpu1: {} instructions ({:.1} M per emulated s)",
+            c1.insn_count,
+            c1.insn_count as f64 / 1e3 / ms as f64
+        );
     }
     let ls = &m.soc.loop_skip;
     if ls.enabled {
-        println!("loop skip: {:.1}% of cycles ({} probes, {} found a loop)", 100.0 * ls.skipped as f64 / m.soc.periph.cycles.max(1) as f64, ls.probes, ls.hits);
+        println!(
+            "loop skip: {:.1}% of cycles ({} probes, {} found a loop)",
+            100.0 * ls.skipped as f64 / m.soc.periph.cycles.max(1) as f64,
+            ls.probes,
+            ls.hits
+        );
     }
     if let Some(f) = &m.soc.flaky_core1 {
-        println!("flaky core 1: {} misreads in {} RAM loads", f.misreads, f.loads);
+        println!(
+            "flaky core 1: {} misreads in {} RAM loads",
+            f.misreads, f.loads
+        );
     }
     if let Ok(path) = std::env::var("FM1_BENCH_WAV") {
-        let bytes: Vec<u8> = m.soc.periph.audio.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let bytes: Vec<u8> = m
+            .soc
+            .periph
+            .audio
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
         let _ = std::fs::write(&path, bytes);
         println!("audio: {} samples -> {path}", m.soc.periph.audio.len());
     }
@@ -777,9 +974,16 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     save_flash(&m, o.flash.as_ref());
     if m.cpu.profile {
         println!("JIT cpu0: {}", m.cpu.jit_profile_json());
-        if let Some(c1) = &m.cpu1 { println!("JIT cpu1: {}", c1.jit_profile_json()); }
+        if let Some(c1) = &m.cpu1 {
+            println!("JIT cpu1: {}", c1.jit_profile_json());
+        }
         let tot: u64 = m.cpu.route_hist.iter().sum();
-        println!("slow path: {} of {} instructions ({:.1}%)", tot, insns, 100.0 * tot as f64 / insns as f64);
+        println!(
+            "slow path: {} of {} instructions ({:.1}%)",
+            tot,
+            insns,
+            100.0 * tot as f64 / insns as f64
+        );
         for (i, n) in m.cpu.route_hist.iter().enumerate().filter(|(_, n)| **n > 0) {
             println!("route {i:2}: {:5.1}%", 100.0 * *n as f64 / tot as f64);
         }
@@ -792,9 +996,16 @@ fn bench(o: &Opts, ms: u64, theme: &'static panel::Theme) {
             let t1: u64 = c1.route_hist.iter().sum();
             let mut v: Vec<_> = c1.slow_hist.iter().collect();
             v.sort_by(|a, b| b.1.cmp(a.1));
-            println!("cpu1 slow path: {} of {} counted", t1 - c1.route_hist[31], t1);
+            println!(
+                "cpu1 slow path: {} of {} counted",
+                t1 - c1.route_hist[31],
+                t1
+            );
             for (name, n) in v.iter().take(25) {
-                println!("cpu1 slow {name:28} {:5.2}%", 100.0 * **n as f64 / t1.max(1) as f64);
+                println!(
+                    "cpu1 slow {name:28} {:5.2}%",
+                    100.0 * **n as f64 / t1.max(1) as f64
+                );
             }
         }
     }
@@ -824,10 +1035,15 @@ struct AudioRing {
 
 fn start_audio(ring: Arc<AudioRing>, buffer: Option<u32>) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
-    let dev = host.default_output_device().ok_or("no audio output device")?;
+    let dev = host
+        .default_output_device()
+        .ok_or("no audio output device")?;
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     if cfg.sample_format() != cpal::SampleFormat::F32 {
-        return Err(format!("output format {:?} not handled (f32 only)", cfg.sample_format()));
+        return Err(format!(
+            "output format {:?} not handled (f32 only)",
+            cfg.sample_format()
+        ));
     }
     let mut config = cfg.config();
     if let Some(n) = buffer {
@@ -838,25 +1054,41 @@ fn start_audio(ring: Arc<AudioRing>, buffer: Option<u32>) -> Result<cpal::Stream
         if ok {
             config.buffer_size = cpal::BufferSize::Fixed(n);
         } else {
-            eprintln!("audio: the device does not take a {n}-frame buffer ({:?}); its own it is", cfg.buffer_size());
+            eprintln!(
+                "audio: the device does not take a {n}-frame buffer ({:?}); its own it is",
+                cfg.buffer_size()
+            );
         }
     }
     let stream = match output_stream(&dev, &config, ring.clone()) {
         Ok(s) => s,
         Err(e) if config.buffer_size != cpal::BufferSize::Default => {
-            eprintln!("audio: a {:?} buffer: {e}; the device's own it is", config.buffer_size);
+            eprintln!(
+                "audio: a {:?} buffer: {e}; the device's own it is",
+                config.buffer_size
+            );
             config.buffer_size = cpal::BufferSize::Default;
             output_stream(&dev, &config, ring)?
         }
         Err(e) => return Err(e),
     };
-    eprintln!("audio: {} at {} Hz, {} channels, buffer {:?}", dev.name().unwrap_or_default(), config.sample_rate.0, config.channels, config.buffer_size);
+    eprintln!(
+        "audio: {} at {} Hz, {} channels, buffer {:?}",
+        dev.name().unwrap_or_default(),
+        config.sample_rate.0,
+        config.channels,
+        config.buffer_size
+    );
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
 }
 
 /// The output stream: the ring's 44.1 kHz frames, resampled to the device's rate.
-fn output_stream(dev: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<AudioRing>) -> Result<cpal::Stream, String> {
+fn output_stream(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    ring: Arc<AudioRing>,
+) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
     let step = 44_100.0 / config.sample_rate.0 as f64; // source frames per output frame
     let (mut pos, mut cur, mut next) = (0.0f64, (0.0f32, 0.0f32), (0.0f32, 0.0f32));
@@ -898,7 +1130,11 @@ fn output_stream(dev: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<Audi
 fn save_flash(m: &Machine, path: Option<&String>) {
     let f = &m.soc.flash;
     if f.ops > 0 || path.is_some() {
-        let cut = if f.cut() { format!(", power cut at op {}", f.cut_at.unwrap_or(0)) } else { String::new() };
+        let cut = if f.cut() {
+            format!(", power cut at op {}", f.cut_at.unwrap_or(0))
+        } else {
+            String::new()
+        };
         println!("flash: {} erases / programs{cut}", f.ops);
     }
     if let Some(path) = path {
@@ -920,7 +1156,9 @@ fn halted(e: &str) {
 /// encoder turns, `ms:mHEX` MIDI bytes into the MIDI IN jack (`@FILE`: the script from FILE).
 /// False when the variable is unset.
 fn script_keys(m: &mut Machine) -> bool {
-    let Ok(mut keys) = std::env::var("FM1_BENCH_KEYS") else { return false };
+    let Ok(mut keys) = std::env::var("FM1_BENCH_KEYS") else {
+        return false;
+    };
     if let Some(path) = keys.strip_prefix('@') {
         // (@FILE: the script from a file; a deploy of a whole firmware is megabytes of MIDI)
         keys = std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -958,17 +1196,39 @@ enum RecSink {
 }
 
 impl Recorder {
-    fn new(target: &str, lcd_only: bool, board: fm1_soc::Board, theme: &panel::Theme) -> std::io::Result<Self> {
+    fn new(
+        target: &str,
+        lcd_only: bool,
+        board: fm1_soc::Board,
+        theme: &panel::Theme,
+    ) -> std::io::Result<Self> {
         let (sink, audio_path) = if target == "-" {
             std::fs::create_dir_all("work")?;
-            (RecSink::Stream(Box::new(std::io::BufWriter::new(std::io::stdout()))), "work/audio.raw".to_string())
+            (
+                RecSink::Stream(Box::new(std::io::BufWriter::new(std::io::stdout()))),
+                "work/audio.raw".to_string(),
+            )
         } else {
             std::fs::create_dir_all(target)?;
-            (RecSink::Dir(target.to_string()), format!("{target}/audio.raw"))
+            (
+                RecSink::Dir(target.to_string()),
+                format!("{target}/audio.raw"),
+            )
         };
         let audio = std::io::BufWriter::new(std::fs::File::create(&audio_path)?);
         let (base, w, h) = panel_base(board, theme);
-        Ok(Self { sink, audio, audio_path, lcd_only, frame: 0, next_ms: 0, buf: vec![0; w * h], base, w, h })
+        Ok(Self {
+            sink,
+            audio,
+            audio_path,
+            lcd_only,
+            frame: 0,
+            next_ms: 0,
+            buf: vec![0; w * h],
+            base,
+            w,
+            h,
+        })
     }
 
     /// The audio: silence from boot until the firmware started its DMA, then all it played.
@@ -1007,17 +1267,34 @@ fn record_frame(m: &mut Machine, rec: &mut Recorder, theme: &panel::Theme) {
 
 /// `record_frame` with the LEDs' on-fractions given: the tail's frames peek at them, leaving
 /// the window to the final panel.
-fn record_frame_leds(m: &Machine, rec: &mut Recorder, leds: &[f32; 41], smk_leds: &[f32; fm1_soc::smk::NLED], theme: &panel::Theme) {
+fn record_frame_leds(
+    m: &Machine,
+    rec: &mut Recorder,
+    leds: &[f32; 41],
+    smk_leds: &[f32; fm1_soc::smk::NLED],
+    theme: &panel::Theme,
+) {
     use std::io::Write;
     let ppm = if rec.lcd_only {
         lcd_ppm(&m.soc.lcd.fb)
     } else {
         let down = m.soc.periph.keys_down;
-        render_panel(m, &rec.base, &down, leds, smk_leds, &[0; 7], &mut rec.buf, theme);
+        render_panel(
+            m,
+            &rec.base,
+            &down,
+            leds,
+            smk_leds,
+            &[0; 7],
+            &mut rec.buf,
+            theme,
+        );
         panel_ppm(&rec.buf, rec.w, rec.h)
     };
     match &mut rec.sink {
-        RecSink::Dir(dir) => std::fs::write(format!("{dir}/{:06}.ppm", rec.frame), ppm).expect("write frame PPM"),
+        RecSink::Dir(dir) => {
+            std::fs::write(format!("{dir}/{:06}.ppm", rec.frame), ppm).expect("write frame PPM")
+        }
         RecSink::Stream(w) => w.write_all(&ppm).expect("write the frame to stdout"),
     }
     rec.frame += 1;
@@ -1027,7 +1304,12 @@ fn record_frame_leds(m: &Machine, rec: &mut Recorder, leds: &[f32; 41], smk_leds
 /// The last 40 ms of a shot, an instruction at a time: how many ran, and how many of them in
 /// ISRs. The frames due in them are recorded too; they peek at the LEDs' on-fractions, so the
 /// window the final panel reports stays the whole 40 ms.
-fn run_tail(m: &mut Machine, ms: u64, mut rec: Option<&mut Recorder>, theme: &panel::Theme) -> Result<(u64, u64), String> {
+fn run_tail(
+    m: &mut Machine,
+    ms: u64,
+    mut rec: Option<&mut Recorder>,
+    theme: &panel::Theme,
+) -> Result<(u64, u64), String> {
     let (mut in_isr, mut total) = (0u64, 0u64);
     while m.soc.periph.ms() < ms {
         if let Some(r) = rec.as_deref_mut() {
@@ -1054,7 +1336,10 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     }
     let mut m = match Machine::new(o) {
         Ok(m) => m,
-        Err(e) => { eprintln!("{}", load_error(o, &e)); std::process::exit(1); },
+        Err(e) => {
+            eprintln!("{}", load_error(o, &e));
+            std::process::exit(1);
+        }
     };
     usb_audio_arm(&mut m);
     if std::env::var("FM1_NO_SKIP").is_ok() {
@@ -1062,24 +1347,51 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     }
     let scripted = script_keys(&mut m);
     let held: &[u8] = if scripted { &[] } else { &[21u8, 25, 28] };
-    let key_at: u64 = std::env::var("FM1_KEY_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(800);
-    let key_up: Option<u64> = std::env::var("FM1_KEY_UP").ok().and_then(|v| v.parse().ok());
+    let key_at: u64 = std::env::var("FM1_KEY_AT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(800);
+    let key_up: Option<u64> = std::env::var("FM1_KEY_UP")
+        .ok()
+        .and_then(|v| v.parse().ok());
     for &id in held {
         let at = m.soc.periph.cycle_of_ms(key_at);
-        m.soc.periph.script.push_back((at, Action::Key { id, down: true }));
+        m.soc
+            .periph
+            .script
+            .push_back((at, Action::Key { id, down: true }));
         if let Some(up) = key_up {
             let at = m.soc.periph.cycle_of_ms(up);
-            m.soc.periph.script.push_back((at, Action::Key { id, down: false }));
+            m.soc
+                .periph
+                .script
+                .push_back((at, Action::Key { id, down: false }));
         }
     }
-    m.soc.periph.script.make_contiguous().sort_by_key(|(c, _)| *c);
+    m.soc
+        .periph
+        .script
+        .make_contiguous()
+        .sort_by_key(|(c, _)| *c);
     if std::env::var("FM1_NO_PLAY").is_err() && !scripted {
         let at = m.soc.periph.cycle_of_ms(1200);
-        m.soc.periph.script.push_back((at, Action::Key { id: 12, down: true }));
+        m.soc
+            .periph
+            .script
+            .push_back((at, Action::Key { id: 12, down: true }));
         let at = m.soc.periph.cycle_of_ms(1350);
-        m.soc.periph.script.push_back((at, Action::Key { id: 12, down: false }));
+        m.soc.periph.script.push_back((
+            at,
+            Action::Key {
+                id: 12,
+                down: false,
+            },
+        ));
     }
-    let skip_from: u64 = std::env::var("FM1_SKIP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let skip_from: u64 = std::env::var("FM1_SKIP_FROM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let want_skip = m.soc.periph.skip_idle;
     m.soc.periph.skip_idle = want_skip && skip_from == 0;
     let mut usb_sends = usb_script();
@@ -1094,7 +1406,11 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     // one instruction at a time) and the flash cache's misses by line, into PATH
     let tprof: Option<(String, u64, u64)> = std::env::var("FM1_TPROF").ok().and_then(|v| {
         let mut it = v.split(',');
-        Some((it.next()?.to_string(), it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        Some((
+            it.next()?.to_string(),
+            it.next()?.parse().ok()?,
+            it.next()?.parse().ok()?,
+        ))
     });
     let mut tp0: std::collections::HashMap<u32, u64> = Default::default();
     let mut tp1: std::collections::HashMap<u32, u64> = Default::default();
@@ -1127,9 +1443,15 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
             }
             if now >= *to && m.soc.miss_hist.is_some() {
                 let mut o = String::new();
-                for (pc, n) in tp0.iter() { o += &format!("0 {pc:#010x} {n}\n"); }
-                for (pc, n) in tp1.iter() { o += &format!("1 {pc:#010x} {n}\n"); }
-                for (k, n) in m.soc.miss_hist.take().unwrap().iter() { o += &format!("m{} {:#010x} {n}\n", k >> 32, k & 0xffff_ffff); }
+                for (pc, n) in tp0.iter() {
+                    o += &format!("0 {pc:#010x} {n}\n");
+                }
+                for (pc, n) in tp1.iter() {
+                    o += &format!("1 {pc:#010x} {n}\n");
+                }
+                for (k, n) in m.soc.miss_hist.take().unwrap().iter() {
+                    o += &format!("m{} {:#010x} {n}\n", k >> 32, k & 0xffff_ffff);
+                }
                 let _ = std::fs::write(&tprof.as_ref().unwrap().0, o);
             }
         }
@@ -1147,12 +1469,20 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     }
     if o.usb {
         let u = &m.soc.usb;
-        println!("usb: {} SIE accesses ({:.1} ms of CPU at {} cycles each), {} packets out, {} in",
-                 u.sie_accesses, u.sie_accesses as f64 * u.sie_cycles as f64 * 1000.0 / m.soc.periph.hz as f64,
-                 u.sie_cycles, u.out_packets, u.in_packets);
+        println!(
+            "usb: {} SIE accesses ({:.1} ms of CPU at {} cycles each), {} packets out, {} in",
+            u.sie_accesses,
+            u.sie_accesses as f64 * u.sie_cycles as f64 * 1000.0 / m.soc.periph.hz as f64,
+            u.sie_cycles,
+            u.out_packets,
+            u.in_packets
+        );
         usb_audio_save(&m);
     }
-    println!("irq levels at the end: {:?}, ie {}, skipped {} cycles", m.cpu.irq_levels, m.cpu.ie, m.soc.periph.skipped);
+    println!(
+        "irq levels at the end: {:?}, ie {}, skipped {} cycles",
+        m.cpu.irq_levels, m.cpu.ie, m.soc.periph.skipped
+    );
     // (the LEDs' on-fractions from here: the last 40 ms, on either board, recorded or not)
     let _ = m.soc.periph.led_take();
     let _ = m.soc.periph.smk.led_take();
@@ -1186,8 +1516,12 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
         // little else done (FM-1 SID's silent tunes on the device, 2026-10-24)
         let p = &m.soc.periph;
         let share = 100.0 * p.spi1_wire as f64 / p.cycles.max(1) as f64;
-        println!("LCD: on the wire {:.0}% of the run ({:.0} ms of {:.0} ms)", share,
-            p.spi1_wire as f64 * 1000.0 / p.hz as f64, p.cycles as f64 * 1000.0 / p.hz as f64);
+        println!(
+            "LCD: on the wire {:.0}% of the run ({:.0} ms of {:.0} ms)",
+            share,
+            p.spi1_wire as f64 * 1000.0 / p.hz as f64,
+            p.cycles as f64 * 1000.0 / p.hz as f64
+        );
         if share > 50.0 {
             println!("warning: the LCD's transfers take {share:.0}% of the time: a main loop that waits for them \
                       has little left for anything else (send only what changed; FM1_LCD_INSTANT=1: the instant LCD)");
@@ -1206,12 +1540,20 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
             down[id as usize] = true;
         }
     }
-    if let Some(a) = std::env::var("FM1_DUMP").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
-        let w: Vec<String> = (0..4).map(|i| format!("{:08x}", m.soc.read32(a + 4 * i))).collect();
+    if let Some(a) = std::env::var("FM1_DUMP")
+        .ok()
+        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+    {
+        let w: Vec<String> = (0..4)
+            .map(|i| format!("{:08x}", m.soc.read32(a + 4 * i)))
+            .collect();
         println!("dump {a:#x}: {}", w.join(" "));
     }
     dump_ram(&mut m);
-    let fr: Vec<String> = (0..41).filter(|&i| leds[i] > 0.0).map(|i| format!("{i}:{:.3}", leds[i])).collect();
+    let fr: Vec<String> = (0..41)
+        .filter(|&i| leds[i] > 0.0)
+        .map(|i| format!("{i}:{:.3}", leds[i]))
+        .collect();
     println!("LED on-fractions: {}", fr.join(" "));
     if m.soc.board == fm1_soc::Board::Smk37 {
         let p = &m.soc.periph.smk;
@@ -1219,8 +1561,14 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
         println!("SMK-37 pads ({} frames): {}", p.pad_frames, pads.join(" "));
     }
     let lit: Vec<usize> = (0..41).filter(|&i| leds[i] > 0.01).collect();
-    let glow: Vec<usize> = (0..41).filter(|&i| leds[i] > 0.0 && leds[i] <= 0.01).collect();
-    let panel_path = if o.lcd_only { "work/lcd.ppm" } else { "work/panel.ppm" };
+    let glow: Vec<usize> = (0..41)
+        .filter(|&i| leds[i] > 0.0 && leds[i] <= 0.01)
+        .collect();
+    let panel_path = if o.lcd_only {
+        "work/lcd.ppm"
+    } else {
+        "work/panel.ppm"
+    };
     let panel_res = if o.lcd_only {
         write_lcd(&m.soc.lcd.fb, panel_path)
     } else {
@@ -1238,7 +1586,10 @@ fn shot(o: &Opts, ms: u64, theme: &'static panel::Theme) {
     if let Some(rec) = rec {
         match rec.finish(&m.soc) {
             Ok(what) => println!("{what}"),
-            Err(e) => { eprintln!("audio.raw: {e}"); std::process::exit(1); },
+            Err(e) => {
+                eprintln!("audio.raw: {e}");
+                std::process::exit(1);
+            }
         }
     }
     save_flash(&m, o.flash.as_ref());
@@ -1254,12 +1605,17 @@ fn usb_script() -> VecDeque<(u64, Vec<u8>)> {
             String::new()
         });
     }
-    let mut q: Vec<(u64, Vec<u8>)> = sends.split(';').filter_map(|item| {
-        let (t, hex) = item.trim().split_once(':')?;
-        let hex: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-        let bytes = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?;
-        Some((t.trim().parse().ok()?, bytes))
-    }).collect();
+    let mut q: Vec<(u64, Vec<u8>)> = sends
+        .split(';')
+        .filter_map(|item| {
+            let (t, hex) = item.trim().split_once(':')?;
+            let hex: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            let bytes = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+                .collect::<Option<Vec<u8>>>()?;
+            Some((t.trim().parse().ok()?, bytes))
+        })
+        .collect();
     q.sort_by_key(|(t, _)| *t);
     q.into()
 }
@@ -1268,7 +1624,10 @@ fn usb_script() -> VecDeque<(u64, Vec<u8>)> {
 /// asking for FM1_USB_RATE (default 44100).
 fn usb_audio_arm(m: &mut Machine) {
     if std::env::var_os("FM1_USB_WAV").is_some() && m.soc.usb.cable {
-        let rate = std::env::var("FM1_USB_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(44_100);
+        let rate = std::env::var("FM1_USB_RATE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(44_100);
         m.soc.usb.audio_record(rate);
     }
 }
@@ -1276,16 +1635,23 @@ fn usb_audio_arm(m: &mut Machine) {
 /// --usb with FM1_USB_WAV=FILE: what the computer recorded from the device's USB audio (the
 /// samples as sent, interleaved as its channels come, s16le, no header).
 fn usb_audio_save(m: &Machine) {
-    let Ok(path) = std::env::var("FM1_USB_WAV") else { return };
+    let Ok(path) = std::env::var("FM1_USB_WAV") else {
+        return;
+    };
     let u = &m.soc.usb;
     if !u.cable {
         return println!("usb audio: no USB cable (--usb); nothing -> {path}");
     }
     let Some(a) = &u.audio_stream else {
-        return println!("usb audio: the device has no audio streaming interface; nothing -> {path}");
+        return println!(
+            "usb audio: the device has no audio streaming interface; nothing -> {path}"
+        );
     };
     if a.sample_bytes != 2 {
-        println!("usb audio: {}-byte samples are not decoded (16-bit only); nothing recorded", a.sample_bytes);
+        println!(
+            "usb audio: {}-byte samples are not decoded (16-bit only); nothing recorded",
+            a.sample_bytes
+        );
     }
     let bytes: Vec<u8> = u.audio.iter().flat_map(|s| s.to_le_bytes()).collect();
     let _ = std::fs::write(&path, bytes);
@@ -1310,7 +1676,10 @@ fn usb_headless(m: &mut Machine, sends: &mut VecDeque<(u64, Vec<u8>)>) {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// --usb, live: the device as a virtual MIDI device on this computer while it is on the bus.
@@ -1322,7 +1691,12 @@ struct UsbPorts {
 
 impl UsbPorts {
     /// The bus's news, MIDI both ways.
-    fn service(&mut self, m: &mut Machine, rx: &mpsc::Receiver<Vec<u8>>, tx: &mpsc::Sender<Vec<u8>>) {
+    fn service(
+        &mut self,
+        m: &mut Machine,
+        rx: &mpsc::Receiver<Vec<u8>>,
+        tx: &mpsc::Sender<Vec<u8>>,
+    ) {
         while let Ok(msg) = rx.try_recv() {
             m.soc.usb.midi_send(&msg);
         }
@@ -1332,7 +1706,14 @@ impl UsbPorts {
                     let name = format!("{product} (emu)");
                     self.open(&name, tx);
                     let ok = self.out.is_some() && self._inp.is_some();
-                    eprintln!("USB: \"{product}\" ({vid:04x}:{pid:04x}) on the bus{}", if ok { format!(", MIDI device \"{name}\"") } else { ", no MIDI device (virtual ports failed)".into() });
+                    eprintln!(
+                        "USB: \"{product}\" ({vid:04x}:{pid:04x}) on the bus{}",
+                        if ok {
+                            format!(", MIDI device \"{name}\"")
+                        } else {
+                            ", no MIDI device (virtual ports failed)".into()
+                        }
+                    );
                 }
                 fm1_soc::usb::UsbEvent::Detached => {
                     eprintln!("USB: the device left the bus");
@@ -1354,11 +1735,20 @@ impl UsbPorts {
     #[cfg(unix)]
     fn open(&mut self, name: &str, tx: &mpsc::Sender<Vec<u8>>) {
         use midir::os::unix::{VirtualInput, VirtualOutput};
-        self.out = midir::MidiOutput::new("fm1-live").ok().and_then(|o| o.create_virtual(name).ok());
+        self.out = midir::MidiOutput::new("fm1-live")
+            .ok()
+            .and_then(|o| o.create_virtual(name).ok());
         self._inp = midir::MidiInput::new("fm1-live").ok().and_then(|mut i| {
             i.ignore(midir::Ignore::None);
             let tx = tx.clone();
-            i.create_virtual(name, move |_, msg, _| { let _ = tx.send(msg.to_vec()); }, ()).ok()
+            i.create_virtual(
+                name,
+                move |_, msg, _| {
+                    let _ = tx.send(msg.to_vec());
+                },
+                (),
+            )
+            .ok()
         });
     }
     #[cfg(not(unix))]
@@ -1368,7 +1758,9 @@ impl UsbPorts {
 /// FM1_DUMPRAM=FILE: the RAM as the run left it.
 fn dump_ram(m: &mut Machine) {
     if let Ok(path) = std::env::var("FM1_DUMPRAM") {
-        let bytes: Vec<u8> = (0..RAM_SIZE as u32 / 4).flat_map(|i| m.soc.read32(RAM_BASE + 4 * i).to_le_bytes()).collect();
+        let bytes: Vec<u8> = (0..RAM_SIZE as u32 / 4)
+            .flat_map(|i| m.soc.read32(RAM_BASE + 4 * i).to_le_bytes())
+            .collect();
         let _ = std::fs::write(&path, bytes);
     }
 }
@@ -1378,7 +1770,11 @@ fn rgb565_to_rgb888(px: u16) -> [u8; 3] {
     let r = ((px >> 11) & 0x1f) as u8;
     let g = ((px >> 5) & 0x3f) as u8;
     let b = (px & 0x1f) as u8;
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
 }
 
 /// A binary PPM: the P6 header, then `rgb` (3 bytes per pixel, rows top down).
@@ -1396,13 +1792,20 @@ fn lcd_ppm(fb: &[u16]) -> Vec<u8> {
 
 /// A panel image (0xRRGGBB a pixel, `w` by `h`) as a PPM.
 fn panel_ppm(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
-    let rgb: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+    let rgb: Vec<u8> = buf
+        .iter()
+        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+        .collect();
     ppm(w, h, &rgb)
 }
 
 /// The board's panel art, rasterized, and its size.
 fn panel_base(board: fm1_soc::Board, theme: &panel::Theme) -> (Vec<u32>, usize, usize) {
-    if board == fm1_soc::Board::Smk37 { (panel_smk::base(), panel_smk::W, panel_smk::H) } else { (panel::base(theme), W, H) }
+    if board == fm1_soc::Board::Smk37 {
+        (panel_smk::base(), panel_smk::W, panel_smk::H)
+    } else {
+        (panel::base(theme), W, H)
+    }
 }
 
 /// The LCD as the machine shows it now, as a PPM file.
@@ -1412,10 +1815,23 @@ fn write_lcd(fb: &[u16], path: &str) -> std::io::Result<()> {
 
 /// The panel as the machine shows it now over its art `base` into `buf`: keys `down` held,
 /// `leds` lit (the SMK-37: its own keys, and `smk_leds`), the encoders at `enc_clicks`.
-fn render_panel(m: &Machine, base: &[u32], down: &[bool; 41], leds: &[f32; 41], smk_leds: &[f32; fm1_soc::smk::NLED], enc_clicks: &[i32; 7], buf: &mut [u32], theme: &panel::Theme) {
+fn render_panel(
+    m: &Machine,
+    base: &[u32],
+    down: &[bool; 41],
+    leds: &[f32; 41],
+    smk_leds: &[f32; fm1_soc::smk::NLED],
+    enc_clicks: &[i32; 7],
+    buf: &mut [u32],
+    theme: &panel::Theme,
+) {
     if m.soc.board == fm1_soc::Board::Smk37 {
         let p = &m.soc.periph.smk;
-        let (pads, force, faders) = (p.pads, std::array::from_fn(|i| p.analog(i as u8)), std::array::from_fn(|i| p.analog(16 + i as u8)));
+        let (pads, force, faders) = (
+            p.pads,
+            std::array::from_fn(|i| p.analog(i as u8)),
+            std::array::from_fn(|i| p.analog(16 + i as u8)),
+        );
         let mut sdown = [false; 64];
         sdown[..55].copy_from_slice(&p.down);
         let st = panel_smk::State {
@@ -1432,20 +1848,53 @@ fn render_panel(m: &Machine, base: &[u32], down: &[bool; 41], leds: &[f32; 41], 
         };
         panel_smk::draw(buf, base, &st);
     } else {
-        let st = panel::State { lcd: &m.soc.lcd.fb, enc_clicks, pot: m.soc.periph.adc_value[4], down, leds, turning: &[0; 8] };
+        let st = panel::State {
+            lcd: &m.soc.lcd.fb,
+            enc_clicks,
+            pot: m.soc.periph.adc_value[4],
+            down,
+            leds,
+            turning: &[0; 8],
+            selected_left: None,
+            selected_right: None,
+        };
         panel::draw(buf, base, &st, theme);
     }
 }
 
 /// The panel as the machine shows it now, keys `down` held and `leds` lit, as a PPM file.
-fn write_panel(m: &mut Machine, down: &[bool; 41], leds: &[f32; 41], path: &str, theme: &panel::Theme) -> std::io::Result<()> {
+fn write_panel(
+    m: &mut Machine,
+    down: &[bool; 41],
+    leds: &[f32; 41],
+    path: &str,
+    theme: &panel::Theme,
+) -> std::io::Result<()> {
     let (base, w, h) = panel_base(m.soc.board, theme);
     let smk_leds = m.soc.periph.smk.led_take();
     if m.soc.board == fm1_soc::Board::Smk37 {
-        println!("SMK-37 button LEDs: {}", smk_leds.iter().enumerate().filter(|(_, &f)| f > 0.01).map(|(k, f)| format!("{k}:{f:.2}")).collect::<Vec<_>>().join(" "));
+        println!(
+            "SMK-37 button LEDs: {}",
+            smk_leds
+                .iter()
+                .enumerate()
+                .filter(|(_, &f)| f > 0.01)
+                .map(|(k, f)| format!("{k}:{f:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
     }
     let mut buf = vec![0u32; w * h];
-    render_panel(m, &base, down, leds, &smk_leds, &[0, 0, 0, 3, -2, 0, 5], &mut buf, theme);
+    render_panel(
+        m,
+        &base,
+        down,
+        leds,
+        &smk_leds,
+        &[0, 0, 0, 3, -2, 0, 5],
+        &mut buf,
+        theme,
+    );
     std::fs::write(path, panel_ppm(&buf, w, h))
 }
 
@@ -1454,9 +1903,24 @@ fn write_panel(m: &mut Machine, down: &[bool; 41], leds: &[f32; 41], path: &str,
 fn piano(k: Key) -> Option<u8> {
     // C4 = note key 7 = matrix id 21
     let semis = match k {
-        Key::A => 0, Key::W => 1, Key::S => 2, Key::E => 3, Key::D => 4, Key::F => 5, Key::T => 6,
-        Key::G => 7, Key::Y => 8, Key::H => 9, Key::U => 10, Key::J => 11, Key::K => 12, Key::O => 13,
-        Key::L => 14, Key::P => 15, Key::Semicolon => 16, Key::Apostrophe => 17,
+        Key::A => 0,
+        Key::W => 1,
+        Key::S => 2,
+        Key::E => 3,
+        Key::D => 4,
+        Key::F => 5,
+        Key::T => 6,
+        Key::G => 7,
+        Key::Y => 8,
+        Key::H => 9,
+        Key::U => 10,
+        Key::J => 11,
+        Key::K => 12,
+        Key::O => 13,
+        Key::L => 14,
+        Key::P => 15,
+        Key::Semicolon => 16,
+        Key::Apostrophe => 17,
         _ => return None,
     };
     Some(21 + semis)
@@ -1465,9 +1929,20 @@ fn piano(k: Key) -> Option<u8> {
 /// `shift`: Space went down with Shift held, and is REC, PLAY's neighbour on the panel.
 fn button(k: Key, shift: bool) -> Option<u8> {
     Some(match k {
-        Key::Z => 0, Key::X => 1, Key::Space if shift => 13, Key::Space => 12,
-        Key::Key1 => 2, Key::Key2 => 3, Key::Key3 => 4, Key::Key4 => 5, Key::Key5 => 6,
-        Key::Key6 => 7, Key::Key7 => 8, Key::Key8 => 9, Key::Key9 => 10, Key::Key0 => 11,
+        Key::Z => 0,
+        Key::X => 1,
+        Key::Space if shift => 13,
+        Key::Space => 12,
+        Key::Key1 => 2,
+        Key::Key2 => 3,
+        Key::Key3 => 4,
+        Key::Key4 => 5,
+        Key::Key5 => 6,
+        Key::Key6 => 7,
+        Key::Key7 => 8,
+        Key::Key8 => 9,
+        Key::Key9 => 10,
+        Key::Key0 => 11,
         _ => return None,
     })
 }
@@ -1477,8 +1952,13 @@ fn midi_input_names(o: &Opts) -> Vec<String> {
     if o.midi == "none" {
         return Vec::new();
     }
-    let Ok(probe) = midir::MidiInput::new("fm1-live") else { return Vec::new() };
-    probe.ports().iter().filter_map(|p| probe.port_name(p).ok())
+    let Ok(probe) = midir::MidiInput::new("fm1-live") else {
+        return Vec::new();
+    };
+    probe
+        .ports()
+        .iter()
+        .filter_map(|p| probe.port_name(p).ok())
         .filter(|n| o.midi == "all" || n.to_lowercase().contains(&o.midi.to_lowercase()))
         .collect()
 }
@@ -1486,7 +1966,11 @@ fn midi_input_names(o: &Opts) -> Vec<String> {
 /// Connect the MIDI inputs `--midi` asks for: their messages go through the controller profile
 /// (crates/fm1-map) to the panel and the MIDI IN jack, or with `--map none` to the jack as they
 /// are. The connections live as long as the returned value.
-fn midi_inputs(o: &Opts, tx: &mpsc::Sender<Action>, control: &Arc<ctl::Ctl>) -> Vec<midir::MidiInputConnection<()>> {
+fn midi_inputs(
+    o: &Opts,
+    tx: &mpsc::Sender<Action>,
+    control: &Arc<ctl::Ctl>,
+) -> Vec<midir::MidiInputConnection<()>> {
     let mut conns = Vec::new();
     if o.midi == "none" {
         return conns;
@@ -1499,28 +1983,48 @@ fn midi_inputs(o: &Opts, tx: &mpsc::Sender<Action>, control: &Arc<ctl::Ctl>) -> 
         }
     };
     for port in probe.ports() {
-        let Ok(name) = probe.port_name(&port) else { continue };
+        let Ok(name) = probe.port_name(&port) else {
+            continue;
+        };
         if o.midi != "all" && !name.to_lowercase().contains(&o.midi.to_lowercase()) {
             continue;
         }
-        let Ok(mut input) = midir::MidiInput::new("fm1-live") else { continue };
+        let Ok(mut input) = midir::MidiInput::new("fm1-live") else {
+            continue;
+        };
         input.ignore(midir::Ignore::None);
         let (tx, ch, mapping) = (tx.clone(), o.midi_ch, control.clone());
         // (--map auto: only the controller the profile is for; a DAW's port plays as it comes)
         let mapped = control.maps(&name);
-        let got = input.connect(&port, "fm1-live in", move |_, msg, _| {
-            if mapped && !msg.is_empty() && msg[0] != 0xf0 {
-                mapping.feed(msg, &tx);
-                return;
-            }
-            for (i, &b) in msg.iter().enumerate() {
-                let b = if i == 0 && ch != 0 && (0x80..0xf0).contains(&b) { (b & 0xf0) | (ch - 1) } else { b };
-                let _ = tx.send(Action::Midi { b });
-            }
-        }, ());
+        let got = input.connect(
+            &port,
+            "fm1-live in",
+            move |_, msg, _| {
+                if mapped && !msg.is_empty() && msg[0] != 0xf0 {
+                    mapping.feed(msg, &tx);
+                    return;
+                }
+                for (i, &b) in msg.iter().enumerate() {
+                    let b = if i == 0 && ch != 0 && (0x80..0xf0).contains(&b) {
+                        (b & 0xf0) | (ch - 1)
+                    } else {
+                        b
+                    };
+                    let _ = tx.send(Action::Midi { b });
+                }
+            },
+            (),
+        );
         match got {
             Ok(c) => {
-                eprintln!("MIDI in: {name}{}", if mapped { " (through the controller profile)" } else { "" });
+                eprintln!(
+                    "MIDI in: {name}{}",
+                    if mapped {
+                        " (through the controller profile)"
+                    } else {
+                        ""
+                    }
+                );
                 control.inputs.lock().unwrap().push(name);
                 conns.push(c);
             }
@@ -1528,7 +2032,14 @@ fn midi_inputs(o: &Opts, tx: &mpsc::Sender<Action>, control: &Arc<ctl::Ctl>) -> 
         }
     }
     if conns.is_empty() {
-        eprintln!("MIDI in: no inputs{}", if o.midi == "all" { String::new() } else { format!(" matching {:?}", o.midi) });
+        eprintln!(
+            "MIDI in: no inputs{}",
+            if o.midi == "all" {
+                String::new()
+            } else {
+                format!(" matching {:?}", o.midi)
+            }
+        );
     }
     conns
 }
@@ -1536,8 +2047,10 @@ fn midi_inputs(o: &Opts, tx: &mpsc::Sender<Action>, control: &Arc<ctl::Ctl>) -> 
 /// Pixels of vertical mouse drag per encoder click.
 const DRAG_PER_CLICK: f32 = 12.0;
 
-const USAGE: &str = "usage: fm1-live --fwsc FIRMWARE.fwsc   (a firmware package: a community firmware, or M-VAVE's own)
-       fm1-live --fw ID | --fw list    (the page's list, in a checkout: node tools/fetch_firmwares.mjs)
+const USAGE: &str = "usage: fm1-live                         (boots last used firmware; default: felucca on first run)
+       fm1-live --fwsc FIRMWARE.fwsc   (a firmware package: a community firmware, or M-VAVE's own)
+       fm1-live --fw ID | --fw list    (catalog; missing packages auto-download)
+       fm1-live --fw sync              (refresh catalog + download firmware packages)
        fm1-live --bin XIP.bin [--entry 0x02000120]
 options: [--mhz 240] [--syx BANK.syx] [--midi all|none|NAME] [--midi-ch N] [--flash FILE] [--usb]
          [--theme NAME] [--latency MS] (12 on Windows, else 50)
@@ -1605,24 +2118,49 @@ env: FM1_BENCH_KEYS='T:PLAY,T:PLAY^,T:C4@100,T:e0:+3,T:pot:512,T:mHEX'  scripted
 /// A firmware package from a file dialog (Windows, macOS).
 #[cfg(any(windows, target_os = "macos"))]
 fn pick_firmware() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().add_filter("FM-1 firmware", &["fwsc"]).set_title("Open an FM-1 firmware").pick_file()
+    rfd::FileDialog::new()
+        .add_filter("FM-1 firmware", &["fwsc"])
+        .set_title("Open an FM-1 firmware")
+        .pick_file()
 }
 
-/// F4: pick another firmware package; the arguments to start again on it. The run then ends as
-/// on Esc (the emulation stopped, a WAV being recorded finished, MIDI and audio let go of) and
-/// [`restart`] starts the new one.
+/// F4 / UI: next firmware from catalog (cross-platform). On mac/win also supports file picker via FW button? keep simple: cycle.
 fn open_another() -> Option<Vec<String>> {
     #[cfg(any(windows, target_os = "macos"))]
-    if let Some(path) = pick_firmware() {
-        let now: Vec<String> = std::env::args().skip(1).collect();
-        let mut args = carried_over(&now);
-        args.push("--fwsc".into());
-        args.push(path.to_string_lossy().into_owned());
-        return Some(args);
+    {
+        if let Some(path) = pick_firmware() {
+            let now: Vec<String> = std::env::args().skip(1).collect();
+            let mut args = carried_over(&now);
+            args.push("--fwsc".into());
+            args.push(path.to_string_lossy().into_owned());
+            return Some(args);
+        }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    eprintln!("F4: give the firmware on the command line here (--fwsc FILE)");
-    None
+    // fallback/cross-platform: cycle to next catalog firmware
+    let ids: Vec<String> = catalog().into_iter().map(|(id, _, _, _)| id).collect();
+    if ids.is_empty() {
+        eprintln!("F4: no firmware catalog found (use --fw sync)");
+        return None;
+    }
+    let now: Vec<String> = std::env::args().skip(1).collect();
+    // try to detect current from args
+    let cur = now
+        .iter()
+        .position(|a| a == "--fw")
+        .and_then(|i| now.get(i + 1))
+        .cloned();
+    let mut idx = cur
+        .as_ref()
+        .and_then(|c| ids.iter().position(|id| id == c))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    idx = (idx + 1).rem_euclid(ids.len() as i32);
+    let id = ids[idx as usize].clone();
+    let mut args = carried_over(&now);
+    args.push("--fw".into());
+    args.push(id.clone());
+    eprintln!("firmware: switching -> {id}");
+    Some(args)
 }
 
 /// The options that carry over to another firmware: how it runs, not what it is. A firmware's
@@ -1630,7 +2168,15 @@ fn open_another() -> Option<Vec<String>> {
 /// new one never loads or overwrites the old one's flash.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn carried_over(args: &[String]) -> Vec<String> {
-    const WITH_VALUE: [&str; 7] = ["--mhz", "--midi", "--midi-ch", "--latency", "--buffer", "--map", "--flash-chip"];
+    const WITH_VALUE: [&str; 7] = [
+        "--mhz",
+        "--midi",
+        "--midi-ch",
+        "--latency",
+        "--buffer",
+        "--map",
+        "--flash-chip",
+    ];
     const FLAGS: [&str; 3] = ["--usb", "--exclusive", "--midi-log"];
     let mut out = Vec::new();
     let mut i = 0;
@@ -1715,7 +2261,12 @@ fn main() {
     #[cfg(any(windows, target_os = "macos"))]
     if std::env::args().len() == 1 && double_clicked() {
         if let Some(path) = pick_firmware() {
-            let run = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--fwsc").arg(&path).status());
+            let run = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg("--fwsc")
+                    .arg(&path)
+                    .status()
+            });
             // a firmware that would not load: its error stays readable, not gone with the console
             let failed = match run {
                 Ok(st) if st.success() => None,
@@ -1730,17 +2281,99 @@ fn main() {
         }
         return;
     }
-    let Some(o) = parse() else {
+    let Some(mut o) = parse() else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    if let Some(which) = &o.fw_sync {
+        let ids: Vec<String> = which
+            .as_ref()
+            .map(|s| {
+                s.split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|x| x.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Err(e) = firmware::sync(&ids) {
+            eprintln!("firmware sync: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if o.touch_probe {
+        #[cfg(target_os = "linux")]
+        {
+            touch::probe();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!("--touch-probe is a Linux thing (raw evdev); there is no raw touch here");
+        }
+        return;
+    }
+    // default: boot last firmware, else a sensible default (felucca). Explicit --fw/--fwsc/--bin wins.
+    let mut boot_fw_id: Option<String> = None;
+    let explicit_fw = o.fwsc.is_some() || std::env::args().any(|a| a == "--bin");
+    if !explicit_fw {
+        let last = firmware::load_last_firmware();
+        let choice = last
+            .id
+            .clone()
+            .or_else(|| Some(firmware::default_firmware_id()));
+        if let Some(id) = choice {
+            match firmware::ensure_firmware(&id) {
+                Ok((name, path)) => {
+                    boot_fw_id = Some(id);
+                    o.fwsc = Some(path);
+                    o.name = name;
+                }
+                Err(e) => {
+                    if let Some(p) = last.path.filter(|p| std::path::Path::new(p).exists()) {
+                        eprintln!("firmware: {e}; using last cached package");
+                        o.fwsc = Some(p.clone());
+                        o.name = std::path::Path::new(&p)
+                            .file_stem()
+                            .map_or("FM-1".into(), |s| s.to_string_lossy().into_owned());
+                        boot_fw_id = last.id;
+                    } else if id != firmware::default_firmware_id() {
+                        // fallback to default
+                        let def = firmware::default_firmware_id();
+                        if let Ok((name, path)) = firmware::ensure_firmware(&def) {
+                            boot_fw_id = Some(def);
+                            o.fwsc = Some(path);
+                            o.name = name;
+                        } else {
+                            eprintln!("firmware: {e}");
+                        }
+                    } else {
+                        eprintln!("firmware: {e}");
+                    }
+                }
+            }
+        }
+    } else if let Some(p) = &o.fwsc {
+        // derive id from package filename when possible
+        boot_fw_id = std::path::Path::new(p)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+    }
+    // persist selected firmware (id/path) for next launch
+    firmware::save_last_firmware(boot_fw_id.as_deref(), o.fwsc.as_deref());
+    // background catalog refresh (non-blocking); missing selected firmware is fetched on demand
+    firmware::refresh_catalog_background();
     if let Err(e) = check_opts(&o) {
         eprintln!("error: {e}");
         std::process::exit(2);
     }
     let theme = panel::Theme::try_by_name(&o.theme).unwrap_or_else(|| {
         let names: Vec<&str> = panel::THEMES.iter().map(|(n, _, _)| *n).collect();
-        eprintln!("error: unknown --theme {:?}; available: {}", o.theme, names.join(", "));
+        eprintln!(
+            "error: unknown --theme {:?}; available: {}",
+            o.theme,
+            names.join(", ")
+        );
         std::process::exit(2);
     });
     if let Some(ms) = o.shot {
@@ -1748,8 +2381,16 @@ fn main() {
     }
     if let Some(ms) = o.bench {
         if std::env::var("FM1_BENCH_THREAD").is_ok() {
-            let o2 = Opts { bin: o.bin.clone(), ..o };
-            return std::thread::spawn(move || { let _p = high_priority(); bench(&o2, ms, theme) }).join().unwrap();
+            let o2 = Opts {
+                bin: o.bin.clone(),
+                ..o
+            };
+            return std::thread::spawn(move || {
+                let _p = high_priority();
+                bench(&o2, ms, theme)
+            })
+            .join()
+            .unwrap();
         }
         return bench(&o, ms, theme);
     }
@@ -1765,7 +2406,12 @@ fn main() {
     };
     let mut pot = m.soc.periph.adc_value[4];
 
-    let ring = Arc::new(AudioRing { q: Mutex::new(VecDeque::new()), started: AtomicBool::new(false), underruns: AtomicU64::new(0), dead: AtomicBool::new(false) });
+    let ring = Arc::new(AudioRing {
+        q: Mutex::new(VecDeque::new()),
+        started: AtomicBool::new(false),
+        underruns: AtomicU64::new(0),
+        dead: AtomicBool::new(false),
+    });
     #[cfg(windows)]
     let exclusive_on = o.exclusive
         && !o.headless
@@ -1806,7 +2452,11 @@ fn main() {
     let (tx, rx) = mpsc::channel::<Action>();
     // the MIDI inputs, through the controller profile (--map) to the panel and the MIDI IN jack
     // (the profiles are the FM-1's panel: an SMK-37 firmware takes MIDI as it comes)
-    let names = if o.headless { Vec::new() } else { midi_input_names(&o) };
+    let names = if o.headless {
+        Vec::new()
+    } else {
+        midi_input_names(&o)
+    };
     let profile = match ctl::choose(&o.map, &names) {
         Ok(p) if board == fm1_soc::Board::Fm1 => p,
         Ok(_) => None,
@@ -1816,13 +2466,20 @@ fn main() {
         }
     };
     if let Some(p) = &profile {
-        eprintln!("controller: {} (F1 shows what is bound where; right-click a control to learn)", p.name);
+        eprintln!(
+            "controller: {} (F1 shows what is bound where; right-click a control to learn)",
+            p.name
+        );
     }
     let mut control = ctl::Ctl::new(profile, o.midi_ch);
     control.log = o.midi_log;
     control.auto = o.map == "auto";
     let control = Arc::new(control);
-    let _midi = if o.headless { Vec::new() } else { midi_inputs(&o, &tx, &control) };
+    let _midi = if o.headless {
+        Vec::new()
+    } else {
+        midi_inputs(&o, &tx, &control)
+    };
     // --remote: its server (threads of its own), and what they ask of the machine, for the emulation thread
     let jobs = o.remote.map(|port| {
         let host = o.host.unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
@@ -1851,7 +2508,14 @@ fn main() {
 
     let audio_ok = _stream.is_some() || exclusive_on;
     let emu = {
-        let (ring, lcd, leds, pads, status, quit) = (ring.clone(), lcd.clone(), leds.clone(), pads.clone(), status.clone(), quit.clone());
+        let (ring, lcd, leds, pads, status, quit) = (
+            ring.clone(),
+            lcd.clone(),
+            leds.clone(),
+            pads.clone(),
+            status.clone(),
+            quit.clone(),
+        );
         let flash = o.flash.clone();
         let recorder = recorder.clone();
         let floor_ms = o.latency_ms;
@@ -1913,7 +2577,11 @@ fn main() {
                         if let Some(w) = r.as_mut() {
                             w.write(&m.soc.periph.audio);
                         }
-                        if r.as_ref().is_some_and(|w| w.error.is_some()) { r.take() } else { None }
+                        if r.as_ref().is_some_and(|w| w.error.is_some()) {
+                            r.take()
+                        } else {
+                            None
+                        }
                     };
                     // a failed write or the size limit: the take ends here, and says why
                     if let Some(w) = stopped {
@@ -1986,13 +2654,24 @@ fn main() {
         let _ = emu.join();
         return;
     }
-    // as large as the display scaling asks, no larger than the screen; resizable (fit.rs)
-    let ((ww, wh), at) = fit::start(W, H, None);
-    // (elsewhere the window stays as it was: minifb scales it for the display itself)
-    let opts = if cfg!(windows) {
-        WindowOptions { resize: true, scale_mode: minifb::ScaleMode::UpperLeft, ..WindowOptions::default() }
-    } else {
-        WindowOptions::default()
+    // A Steam Deck (DMI product name, SteamOS environment or Gamescope) gets a borderless window
+    // for the whole screen; the panel is scaled into it with black bars, never cut off. Elsewhere
+    // a normal decorated window; FM1_FULLSCREEN=1 makes it borderless everywhere.
+    let on_deck = std::env::var_os("SteamDeck").is_some()
+        || std::env::var_os("SteamOS").is_some()
+        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+        || std::fs::read_to_string("/sys/devices/virtual/dmi/id/product_name")
+            .map(|s| {
+                s.to_lowercase().contains("jupiter") || s.to_lowercase().contains("steam deck")
+            })
+            .unwrap_or(false);
+    let borderless = on_deck || !on_deck && fit::fullscreen_default();
+    let ((ww, wh), at) = fit::start(W, H, None, !borderless);
+    let opts = WindowOptions {
+        resize: true,
+        borderless,
+        scale_mode: minifb::ScaleMode::UpperLeft,
+        ..WindowOptions::default()
     };
     let mut win = match Window::new(&format!("FM-1 · {} (emulated)", o.name), ww, wh, opts) {
         Ok(w) => w,
@@ -2005,7 +2684,9 @@ fn main() {
     };
     win.set_target_fps(60);
     if let Some((x, y)) = at {
-        win.set_position(x, y);
+        if !borderless {
+            win.set_position(x, y);
+        }
     }
     let mut fit = fit::Fit::new(W, H);
     let base = panel::base(theme);
@@ -2018,7 +2699,7 @@ fn main() {
     let mut scroll_acc = [0f32; 8];
     let mut grab: Option<Ctl> = None;
     let mut was_pressed = false;
-    let mut mouse_vel = 0u8;                    // the key under the mouse: how hard (its height; lower = harder)
+    let mut mouse_vel = 0u8; // the key under the mouse: how hard (its height; lower = harder)
     let (mut last_y, mut drag_acc) = (0f32, 0f32);
     let mut last_title = Instant::now();
     // the controller: its labels over the panel, MIDI learn, the keys' mode
@@ -2026,11 +2707,16 @@ fn main() {
     let mut right_was = false;
     let mut note = String::new(); // what the title says for a few seconds
     let mut note_at = Instant::now();
-    let say = |s: String, note: &mut String, note_at: &mut Instant| {
+    fn notify(s: String, note: &mut String, note_at: &mut Instant) {
         eprintln!("{s}");
         *note = s;
         *note_at = Instant::now();
-    };
+    }
+    notify(
+        "tap FW NEXT to switch firmware, NEW to open another instance, REC to record WAV".into(),
+        &mut note,
+        &mut note_at,
+    );
     let mut space_rec = false;
     eprintln!("mouse: click/drag the keys (lower = harder; drag down on a held key = aftertouch), click buttons, drag or scroll the knobs (MASTER = volume)");
     eprintln!("keys: A W S E D F T G Y H U J K O L P ; ' = C4..F5, Z/X OCT, Space PLAY, Shift+Space REC, 1..0 buttons, arrows and , . for SELECT/PRESETS/ALGORITHM; F3 records a WAV (to Music/fm1-emu); F4 another firmware; Esc quits");
@@ -2040,15 +2726,208 @@ fn main() {
 
     // F4 picked another firmware: what to start once this run has ended
     let mut next: Option<Vec<String>> = None;
+    #[cfg(target_os = "linux")]
+    let mut pad = gamepad::Pad::new();
+    #[cfg(target_os = "linux")]
+    let mut pad_events: Vec<gamepad::PadEvent> = Vec::new();
+    #[cfg(target_os = "linux")]
+    let fw_ids: Vec<String> = catalog().into_iter().map(|(id, _, _, _)| id).collect();
+    #[cfg(target_os = "linux")]
+    let mut fw_idx: i32 = o
+        .fwsc
+        .as_ref()
+        .and_then(|p| {
+            let stem = std::path::Path::new(p)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            fw_ids.iter().position(|id| id == stem).map(|i| i as i32)
+        })
+        .unwrap_or(-1);
+    // every finger, its own grab and drag, read straight from the device (minifb sees only one
+    // pointer). On the Deck the node needs the one-time grant (scripts/deck-touch-acl.sh).
+    #[cfg(target_os = "linux")]
+    let mut touch = touch::Touch::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(t) = &touch {
+            eprint!("{}", t.note());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    struct Finger {
+        id: i32,
+        grab: Option<Ctl>,
+        last_y: f32,
+        drag_acc: f32,
+        vel: u8,
+        new: bool,
+    }
+    #[cfg(target_os = "linux")]
+    let mut fingers: Vec<Finger> = Vec::new();
     while win.is_open() && !win.is_key_down(Key::Escape) && next.is_none() {
         let turn = |i: usize, clicks: i32, enc_clicks: &mut [i32; 7], turning: &mut [u32; 8]| {
             enc_clicks[i] += clicks;
             turning[i] = 10;
-            let _ = tx.send(Action::Enc { enc: ENCS[i].1, clicks });
+            let _ = tx.send(Action::Enc {
+                enc: ENCS[i].1,
+                clicks,
+            });
         };
 
-        // ---- mouse
+        // ---- gamepad / Steam Deck
+        #[cfg(target_os = "linux")]
+        if let Some(p) = pad.as_mut() {
+            pad_events.clear();
+            p.poll(&mut pad_events);
+            for ev in pad_events.drain(..) {
+                match ev {
+                    gamepad::PadEvent::Action(a) => match a {
+                        Action::Enc { enc, clicks } => {
+                            if let Some(i) = ENCS.iter().position(|e| e.1 == enc) {
+                                turn(i, clicks, &mut enc_clicks, &mut turning);
+                            } else {
+                                let _ = tx.send(Action::Enc { enc, clicks });
+                            }
+                        }
+                        Action::Key { id, down: pressed } => {
+                            let _ = tx.send(Action::Key { id, down: pressed });
+                            if (id as usize) < down.len() {
+                                down[id as usize] = pressed;
+                            }
+                        }
+                        Action::Adc { ch, value } => {
+                            if ch == 4 {
+                                pot = value;
+                                turning[7] = 10;
+                            }
+                            let _ = tx.send(Action::Adc { ch, value });
+                        }
+                        _ => {
+                            let _ = tx.send(a);
+                        }
+                    },
+                    gamepad::PadEvent::Firmware(delta) => {
+                        if !fw_ids.is_empty() {
+                            let n = fw_ids.len() as i32;
+                            fw_idx = if fw_idx < 0 {
+                                if delta > 0 {
+                                    0
+                                } else {
+                                    n - 1
+                                }
+                            } else {
+                                (fw_idx + delta).rem_euclid(n)
+                            };
+                            let id = fw_ids[fw_idx as usize].clone();
+                            let now: Vec<String> = std::env::args().skip(1).collect();
+                            let mut args = carried_over(&now);
+                            args.push("--fw".into());
+                            args.push(id.clone());
+                            eprintln!("gamepad: switching firmware -> {id}");
+                            next = Some(args);
+                        } else {
+                            notify(
+                                "no firmware catalog found for switching (use --fw sync)".into(),
+                                &mut note,
+                                &mut note_at,
+                            );
+                        }
+                    }
+                    gamepad::PadEvent::Note(s) => {
+                        notify(s, &mut note, &mut note_at);
+                    }
+                }
+            }
+        }
+
+        // ---- multitouch: each finger, straight from the device; its shadow on the X11 pointer
+        // is ignored below (it would double-trigger the same touch)
+        #[cfg(target_os = "linux")]
+        let mut touch_live = false;
+        #[cfg(target_os = "linux")]
+        if let Some(t) = touch.as_mut() {
+            let (ww, wh) = win.get_size();
+            let contacts = t.poll(ww as f32, wh as f32, 0.0, 0.0);
+            touch_live = !contacts.is_empty();
+            fingers.retain(|f| contacts.iter().any(|c| c.id == f.id));
+            for c in &contacts {
+                let (px, py) = fit.to_panel(c.x, c.y);
+                let fi = fingers.iter().position(|f| f.id == c.id);
+                let f = match fi {
+                    Some(i) => {
+                        let f = &mut fingers[i];
+                        f.new = false;
+                        f
+                    }
+                    None => {
+                        fingers.push(Finger {
+                            id: c.id,
+                            grab: None,
+                            last_y: py,
+                            drag_acc: 0.0,
+                            vel: 0,
+                            new: true,
+                        });
+                        fingers.last_mut().unwrap()
+                    }
+                };
+                if f.new {
+                    f.grab = panel::hit(px, py);
+                    if let Some(Ctl::Key(k)) = f.grab {
+                        f.vel = panel::key_vel(k, py);
+                    }
+                }
+                match f.grab {
+                    // glissando and aftertouch, exactly as the mouse does them
+                    Some(Ctl::Key(k0)) => {
+                        if let Some(Ctl::Key(k)) = panel::hit(px, py) {
+                            let v = panel::key_vel(k, py);
+                            if k != k0 {
+                                f.grab = Some(Ctl::Key(k));
+                                f.vel = v;
+                            } else if v.abs_diff(f.vel) >= 4 {
+                                f.vel = v;
+                                let _ = tx.send(Action::Pressure { id: k, vel: v });
+                            }
+                        }
+                    }
+                    Some(Ctl::Enc(i)) => {
+                        f.drag_acc += f.last_y - py;
+                        while f.drag_acc >= DRAG_PER_CLICK {
+                            f.drag_acc -= DRAG_PER_CLICK;
+                            turn(i, 1, &mut enc_clicks, &mut turning);
+                        }
+                        while f.drag_acc <= -DRAG_PER_CLICK {
+                            f.drag_acc += DRAG_PER_CLICK;
+                            turn(i, -1, &mut enc_clicks, &mut turning);
+                        }
+                    }
+                    Some(Ctl::Pot) => {
+                        let v = (pot as f32 + (f.last_y - py) * 4.0).clamp(0.0, 1023.0) as u16;
+                        if v != pot {
+                            pot = v;
+                            turning[7] = 10;
+                            let _ = tx.send(Action::Adc { ch: 4, value: pot });
+                        }
+                    }
+                    _ => {}
+                }
+                f.last_y = py;
+            }
+        }
+
+        // ---- mouse / touchscreen (ignored while the raw fingers are live)
+        #[cfg(target_os = "linux")]
+        let pos = match touch_live {
+            true => None,
+            false => mouse_pos(&win).map(|(x, y)| fit.to_panel(x, y)),
+        };
+        #[cfg(not(target_os = "linux"))]
         let pos = mouse_pos(&win).map(|(x, y)| fit.to_panel(x, y));
+        #[cfg(target_os = "linux")]
+        let pressed = !touch_live && win.get_mouse_down(MouseButton::Left);
+        #[cfg(not(target_os = "linux"))]
         let pressed = win.get_mouse_down(MouseButton::Left);
         if let Some((mx, my)) = pos {
             if pressed && !was_pressed {
@@ -2128,18 +3007,29 @@ fn main() {
         let right = win.get_mouse_down(MouseButton::Right);
         if right && !right_was && control.on {
             if let Some(c) = pos.and_then(|(mx, my)| panel::hit(mx, my)) {
-                let t = ctl::target_of(c);
-                let mut mp = control.mapper.lock().unwrap();
-                if mp.learning() == Some(t) {
-                    mp.learn(None);
-                    drop(mp);
-                    say("learn: cancelled".into(), &mut note, &mut note_at);
-                } else {
-                    mp.learn(Some(t));
-                    drop(mp);
-                    labels = true;
-                    let what = if matches!(t, fm1_map::Target::Key(_)) { "press the note that should play it" } else { "move or press a control" };
-                    say(format!("learn {t}: {what} (right-click again: cancel, Delete: unbind)"), &mut note, &mut note_at);
+                if let Some(t) = ctl::target_of(c) {
+                    let mut mp = control.mapper.lock().unwrap();
+                    if mp.learning() == Some(t) {
+                        mp.learn(None);
+                        drop(mp);
+                        notify("learn: cancelled".into(), &mut note, &mut note_at);
+                    } else {
+                        mp.learn(Some(t));
+                        drop(mp);
+                        labels = true;
+                        let what = if matches!(t, fm1_map::Target::Key(_)) {
+                            "press the note that should play it"
+                        } else {
+                            "move or press a control"
+                        };
+                        notify(
+                            format!(
+                                "learn {t}: {what} (right-click again: cancel, Delete: unbind)"
+                            ),
+                            &mut note,
+                            &mut note_at,
+                        );
+                    }
                 }
             }
         }
@@ -2167,12 +3057,20 @@ fn main() {
                 match e {
                     ctl::Ui::Labels => labels = !labels,
                     ctl::Ui::Record => toggle_record(&recorder, &o.name),
-                    ctl::Ui::KeysMode(k) => say(format!("keys: {}", k.name()), &mut note, &mut note_at),
+                    ctl::Ui::KeysMode(k) => {
+                        notify(format!("keys: {}", k.name()), &mut note, &mut note_at)
+                    }
                     ctl::Ui::Learned => {
                         let p = control.mapper.lock().unwrap().profile().clone();
                         match fm1_map::save_user(&p) {
-                            Ok(path) => say(format!("learned; {} saved to {}", p.name, path.display()), &mut note, &mut note_at),
-                            Err(e) => say(format!("learned, not saved: {e}"), &mut note, &mut note_at),
+                            Ok(path) => notify(
+                                format!("learned; {} saved to {}", p.name, path.display()),
+                                &mut note,
+                                &mut note_at,
+                            ),
+                            Err(e) => {
+                                notify(format!("learned, not saved: {e}"), &mut note, &mut note_at)
+                            }
                         }
                     }
                 }
@@ -2186,22 +3084,29 @@ fn main() {
                     let mut mp = control.mapper.lock().unwrap();
                     let mut v = control.view.lock().unwrap();
                     let next = mp.keys_mode().next();
-                    mp.set_keys_mode(next, &mut |out| ctl::apply(out, &tx, &mut v, control.midi_ch));
+                    mp.set_keys_mode(next, &mut |out| {
+                        ctl::apply(out, &tx, &mut v, control.midi_ch)
+                    });
                     drop(mp);
                     v.events.retain(|e| !matches!(e, ctl::Ui::KeysMode(_)));
                     drop(v);
-                    say(format!("keys: {}", next.name()), &mut note, &mut note_at);
+                    notify(format!("keys: {}", next.name()), &mut note, &mut note_at);
                 }
                 Key::Delete | Key::Backspace if control.on => {
                     let mut mp = control.mapper.lock().unwrap();
                     if let Some(t) = mp.learning() {
-                        let t = if matches!(t, fm1_map::Target::Key(_)) { fm1_map::Target::Keys } else { t };
+                        let t = if matches!(t, fm1_map::Target::Key(_)) {
+                            fm1_map::Target::Keys
+                        } else {
+                            t
+                        };
                         mp.learn(None);
                         mp.unbind(t);
                         let p = mp.profile().clone();
                         drop(mp);
-                        let saved = fm1_map::save_user(&p).map_or_else(|e| format!(", not saved: {e}"), |_| String::new());
-                        say(format!("{t}: unbound{saved}"), &mut note, &mut note_at);
+                        let saved = fm1_map::save_user(&p)
+                            .map_or_else(|e| format!(", not saved: {e}"), |_| String::new());
+                        notify(format!("{t}: unbound{saved}"), &mut note, &mut note_at);
                     }
                 }
                 _ => {}
@@ -2229,9 +3134,14 @@ fn main() {
                 if want[id] && id >= 14 {
                     // the mouse's key at its height, the computer keyboard's at 100
                     let mouse = matches!(grab, Some(Ctl::Key(k)) if k as usize == id);
-                    let _ = tx.send(Action::KeyVel { vel: if mouse { mouse_vel } else { 100 } });
+                    let _ = tx.send(Action::KeyVel {
+                        vel: if mouse { mouse_vel } else { 100 },
+                    });
                 }
-                let _ = tx.send(Action::Key { id: id as u8, down: want[id] });
+                let _ = tx.send(Action::Key {
+                    id: id as u8,
+                    down: want[id],
+                });
             }
         }
         for k in win.get_keys_pressed(KeyRepeat::Yes) {
@@ -2263,20 +3173,45 @@ fn main() {
             for i in 0..41 {
                 shown_down[i] |= midi_down[i];
             }
-            let st = panel::State { lcd: &fb, enc_clicks: &enc_clicks, pot, down: &shown_down, leds: &lit, turning: &turning };
+            #[cfg(target_os = "linux")]
+            let sel_left = pad.as_ref().map(|p| p.selected_left_enc());
+            #[cfg(target_os = "linux")]
+            let sel_right = pad.as_ref().map(|p| p.selected_right_enc());
+            #[cfg(not(target_os = "linux"))]
+            let (sel_left, sel_right) = (None, None);
+            let st = panel::State {
+                lcd: &fb,
+                enc_clicks: &enc_clicks,
+                pot,
+                down: &shown_down,
+                leds: &lit,
+                turning: &turning,
+                selected_left: sel_left,
+                selected_right: sel_right,
+            };
             let tags = (labels && control.on).then(|| control.labels_shown());
             let rec = recorder.lock().unwrap().as_ref().map(|w| w.frames / 44_100);
-            if st.changed(&mut drawn, (tags, rec)) {
+            if st.changed(&mut drawn, (tags, rec, sel_left, sel_right)) {
                 panel::draw(&mut buf, &base, &st, theme);
                 if tags.is_some() {
                     control.draw_labels(&mut buf);
                 }
                 if let Some(s) = rec {
-                    panel::text(&mut buf, (W - 90) as f32, 12.0, &format!("REC {}:{:02}", s / 60, s % 60), 2, 0xff5050);
+                    panel::text(
+                        &mut buf,
+                        (W - 90) as f32,
+                        12.0,
+                        &format!("REC {}:{:02}", s / 60, s % 60),
+                        2,
+                        0xff5050,
+                    );
                 }
             }
         }
-        let (ww, wh) = if cfg!(windows) { win.get_size() } else { (W, H) };
+        // The window's own size, on every platform: minifb blits a buffer that is too big for the
+        // window at its upper left and drops the rest, so the panel was cut off on the Deck. Scaled
+        // here, the whole panel is always in the window, with bars where it does not fit.
+        let (ww, wh) = win.get_size();
         let (frame, fw, fh) = fit.frame(&buf, ww, wh);
         if win.update_with_buffer(frame, fw, fh).is_err() {
             break;
@@ -2290,7 +3225,11 @@ fn main() {
             if note_at.elapsed() < Duration::from_secs(6) && !note.is_empty() {
                 extra += &format!(" | {note}");
             }
-            win.set_title(&format!("FM-1 · {} — {}{extra}", o.name, status.lock().unwrap()));
+            win.set_title(&format!(
+                "FM-1 · {} — {}{extra}",
+                o.name,
+                status.lock().unwrap()
+            ));
             last_title = Instant::now();
         }
     }
@@ -2304,9 +3243,17 @@ fn main() {
             Err(e) => eprintln!("recording: {e}"),
         }
     }
-    // F4: the new firmware, now that this one has stopped, with the window, the MIDI inputs
+    // F4/gamepad: the new firmware, now that this one has stopped, with the window, the MIDI inputs
     // (WinMM's are one program's at a time) and the audio device let go of first
     if let Some(args) = next {
+        // persist next --fw id when present
+        if let Some(i) = args
+            .iter()
+            .position(|a| a == "--fw")
+            .and_then(|i| args.get(i + 1))
+        {
+            firmware::save_last_firmware(Some(i), None);
+        }
         drop(win);
         drop(_midi);
         drop(_stream);
@@ -2334,21 +3281,38 @@ fn toggle_record(rec: &Mutex<Option<wav::Wav>>, name: &str) {
     }
 }
 
-/// The mouse in the window, clamped to it. Not minifb's MouseMode::Clamp: in 0.28 it panics on a
-/// window of no size (minimized: `width - 1` is negative, and f32::clamp asserts min <= max).
+/// The mouse/touch position in window coordinates.
+/// Do NOT clamp to panel size here: the window may be scaled/fullscreen and fit::to_panel() maps
+/// window coords -> panel coords. Clamp only to the actual window bounds.
 fn mouse_pos(win: &Window) -> Option<(f32, f32)> {
     let (w, h) = win.get_size();
     let (w, h) = ((w as f32 - 1.0).max(0.0), (h as f32 - 1.0).max(0.0));
-    win.get_mouse_pos(MouseMode::Pass).map(|(x, y)| (x.clamp(0.0, w), y.clamp(0.0, h)))
+    win.get_mouse_pos(MouseMode::Pass)
+        .map(|(x, y)| (x.clamp(0.0, w), y.clamp(0.0, h)))
 }
 
 /// The SMK-37's window: its panel (panel_smk.rs), the mouse on its keys (velocity: how far down
 /// a key is hit), pads, faders, wheels and knobs; the computer keyboard as on the page.
-fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: &Mutex<[f32; 41]>, pads: &Mutex<[u32; 16]>, status: &Mutex<String>) {
+fn window_smk(
+    o: &Opts,
+    tx: &mpsc::Sender<Action>,
+    lcd: &Mutex<Vec<u16>>,
+    leds: &Mutex<[f32; 41]>,
+    pads: &Mutex<[u32; 16]>,
+    status: &Mutex<String>,
+) {
     use fm1_soc::smk::{ANALOG_MOD, ANALOG_PITCH, MOD_REST, PITCH_REST};
     use panel_smk::Ctl as S;
     let (w, h) = (panel_smk::W, panel_smk::H);
-    let mut win = match Window::new(&format!("SMK-37 · {} (emulated)", o.name), w, h, WindowOptions { resize: true, ..WindowOptions::default() }) {
+    let mut win = match Window::new(
+        &format!("SMK-37 · {} (emulated)", o.name),
+        w,
+        h,
+        WindowOptions {
+            resize: true,
+            ..WindowOptions::default()
+        },
+    ) {
         Ok(w) => w,
         Err(e) => return eprintln!("window: {e}"),
     };
@@ -2365,17 +3329,26 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
     let set_analog = |analog: &mut [u16; 23], i: usize, v: u16| {
         if analog[i] != v {
             analog[i] = v;
-            let _ = tx.send(Action::Adc { ch: i as u8, value: v });
+            let _ = tx.send(Action::Adc {
+                ch: i as u8,
+                value: v,
+            });
         }
     };
     let turn = |i: usize, clicks: i32, enc_clicks: &mut [i32; 8], turning: &mut [u32; 8]| {
         enc_clicks[i] += clicks;
         turning[i] = 10;
-        let _ = tx.send(Action::Enc { enc: i as u8, clicks });
+        let _ = tx.send(Action::Enc {
+            enc: i as u8,
+            clicks,
+        });
     };
     // 0 (softest) .. 1 (hardest) -> 80 ms .. 2 ms between a key's two contacts
-    let vel = |f: f32| Action::Vel { us: (80_000f32.ln() + (2_000f32.ln() - 80_000f32.ln()) * f.clamp(0.0, 1.0)).exp() as u32 };
-    let (mut grab, mut was_pressed, mut last_y, mut drag_acc, mut scroll_acc) = (None, false, 0f32, 0f32, [0f32; 8]);
+    let vel = |f: f32| Action::Vel {
+        us: (80_000f32.ln() + (2_000f32.ln() - 80_000f32.ln()) * f.clamp(0.0, 1.0)).exp() as u32,
+    };
+    let (mut grab, mut was_pressed, mut last_y, mut drag_acc, mut scroll_acc) =
+        (None, false, 0f32, 0f32, [0f32; 8]);
     let mut last_title = Instant::now();
     let mut space_rec = false;
     eprintln!("SMK-37: click the keys (lower = harder), pads, buttons; drag faders, wheels, knobs. A..' C4..F5, Z/X OCTAVE, Space SEQ PLAY, Shift+Space SEQ REC, 1..8 pads, arrows K1/K2; Esc quits");
@@ -2384,13 +3357,18 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
         if let Some((mx, my)) = mouse_pos(&win) {
             // (the window may be resized: back to panel coordinates)
             let (ww, wh) = win.get_size();
-            let (mx, my) = (mx * w as f32 / ww.max(1) as f32, my * h as f32 / wh.max(1) as f32);
+            let (mx, my) = (
+                mx * w as f32 / ww.max(1) as f32,
+                my * h as f32 / wh.max(1) as f32,
+            );
             if pressed && !was_pressed {
                 grab = panel_smk::hit(mx, my);
                 last_y = my;
                 drag_acc = 0.0;
                 match grab {
-                    Some(S::Key(_, f)) => { let _ = tx.send(vel(f)); }
+                    Some(S::Key(_, f)) => {
+                        let _ = tx.send(vel(f));
+                    }
                     Some(S::Pad(p)) => set_analog(&mut analog, p, 700),
                     _ => {}
                 }
@@ -2407,12 +3385,28 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
                     }
                     Some(S::Enc(i)) => {
                         drag_acc += last_y - my;
-                        while drag_acc >= DRAG_PER_CLICK { drag_acc -= DRAG_PER_CLICK; turn(i, 1, &mut enc_clicks, &mut turning); }
-                        while drag_acc <= -DRAG_PER_CLICK { drag_acc += DRAG_PER_CLICK; turn(i, -1, &mut enc_clicks, &mut turning); }
+                        while drag_acc >= DRAG_PER_CLICK {
+                            drag_acc -= DRAG_PER_CLICK;
+                            turn(i, 1, &mut enc_clicks, &mut turning);
+                        }
+                        while drag_acc <= -DRAG_PER_CLICK {
+                            drag_acc += DRAG_PER_CLICK;
+                            turn(i, -1, &mut enc_clicks, &mut turning);
+                        }
                     }
-                    Some(S::Fader(f)) => set_analog(&mut analog, 16 + f, panel_smk::fader_value(f, my)),
-                    Some(S::Pitch) => set_analog(&mut analog, ANALOG_PITCH as usize, panel_smk::wheel_value(true, my)),
-                    Some(S::Mod) => set_analog(&mut analog, ANALOG_MOD as usize, panel_smk::wheel_value(false, my)),
+                    Some(S::Fader(f)) => {
+                        set_analog(&mut analog, 16 + f, panel_smk::fader_value(f, my))
+                    }
+                    Some(S::Pitch) => set_analog(
+                        &mut analog,
+                        ANALOG_PITCH as usize,
+                        panel_smk::wheel_value(true, my),
+                    ),
+                    Some(S::Mod) => set_analog(
+                        &mut analog,
+                        ANALOG_MOD as usize,
+                        panel_smk::wheel_value(false, my),
+                    ),
                     _ => {}
                 }
                 last_y = my;
@@ -2420,8 +3414,14 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
             if let Some((_, dy)) = win.get_scroll_wheel() {
                 if let Some(S::Enc(i)) = panel_smk::hit(mx, my) {
                     scroll_acc[i] += dy;
-                    while scroll_acc[i] >= 1.0 { scroll_acc[i] -= 1.0; turn(i, 1, &mut enc_clicks, &mut turning); }
-                    while scroll_acc[i] <= -1.0 { scroll_acc[i] += 1.0; turn(i, -1, &mut enc_clicks, &mut turning); }
+                    while scroll_acc[i] >= 1.0 {
+                        scroll_acc[i] -= 1.0;
+                        turn(i, 1, &mut enc_clicks, &mut turning);
+                    }
+                    while scroll_acc[i] <= -1.0 {
+                        scroll_acc[i] += 1.0;
+                        turn(i, -1, &mut enc_clicks, &mut turning);
+                    }
                 }
             }
         }
@@ -2447,11 +3447,28 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
             if let Some(id) = piano(k) {
                 want[(id - 21 + 12) as usize] = true; // (piano() gives the FM-1's ids, C4 = 21)
             }
-            let b = match k { Key::Z => Some(4), Key::X => Some(5), Key::Space if shift => Some(17), Key::Space => Some(16), _ => None };
+            let b = match k {
+                Key::Z => Some(4),
+                Key::X => Some(5),
+                Key::Space if shift => Some(17),
+                Key::Space => Some(16),
+                _ => None,
+            };
             if let Some(b) = b {
                 want[(btn0 + b) as usize] = true;
             }
-            let pad = [Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5, Key::Key6, Key::Key7, Key::Key8].iter().position(|&p| p == k);
+            let pad = [
+                Key::Key1,
+                Key::Key2,
+                Key::Key3,
+                Key::Key4,
+                Key::Key5,
+                Key::Key6,
+                Key::Key7,
+                Key::Key8,
+            ]
+            .iter()
+            .position(|&p| p == k);
             if let Some(p) = pad {
                 pad_keys[p] = true;
             }
@@ -2471,7 +3488,10 @@ fn window_smk(o: &Opts, tx: &mpsc::Sender<Action>, lcd: &Mutex<Vec<u16>>, leds: 
                     let _ = tx.send(vel(0.75));
                 }
                 down[id] = want[id];
-                let _ = tx.send(Action::Key { id: id as u8, down: want[id] });
+                let _ = tx.send(Action::Key {
+                    id: id as u8,
+                    down: want[id],
+                });
             }
         }
         for k in win.get_keys_pressed(KeyRepeat::Yes) {
@@ -2540,11 +3560,23 @@ mod tests {
         // a device that needs 20 ms (WASAPI shared: a 10 ms period and jitter)
         let first = run(&mut t, t0, 0, 120, 20.0);
         let settled = t.ms;
-        assert!((20.0..=24.0).contains(&settled), "settled at {settled}: {first:?}");
+        assert!(
+            (20.0..=24.0).contains(&settled),
+            "settled at {settled}: {first:?}"
+        );
         // then an hour: no more underruns, no more probing below what it needs
         let later = run(&mut t, t0, 120, 3720, 20.0);
-        assert!(later.iter().all(|&ms| ms >= 20.0), "went under 20: {:?}", later.iter().cloned().fold(f64::MAX, f64::min));
-        assert_eq!(later.last(), later.first(), "it still moves: {:?}", &later[..40]);
+        assert!(
+            later.iter().all(|&ms| ms >= 20.0),
+            "went under 20: {:?}",
+            later.iter().cloned().fold(f64::MAX, f64::min)
+        );
+        assert_eq!(
+            later.last(),
+            later.first(),
+            "it still moves: {:?}",
+            &later[..40]
+        );
     }
 
     #[test]
@@ -2575,11 +3607,46 @@ mod tests {
 
     #[test]
     fn f4_carries_over_how_it_runs_not_the_firmware() {
-        let a: Vec<String> = ["--fwsc", "a.fwsc", "--flash", "a.bin", "--mhz", "320", "--syx", "b.syx", "--usb",
-                              "--midi", "MPK", "--entry", "0x02000120", "--midi-ch", "2", "--latency", "20", "--flash-chip", "uc25hq80"]
-            .iter().map(|s| s.to_string()).collect();
-        assert_eq!(super::carried_over(&a), ["--mhz", "320", "--usb", "--midi", "MPK", "--midi-ch", "2", "--latency", "20",
-                                              "--flash-chip", "uc25hq80"]);
+        let a: Vec<String> = [
+            "--fwsc",
+            "a.fwsc",
+            "--flash",
+            "a.bin",
+            "--mhz",
+            "320",
+            "--syx",
+            "b.syx",
+            "--usb",
+            "--midi",
+            "MPK",
+            "--entry",
+            "0x02000120",
+            "--midi-ch",
+            "2",
+            "--latency",
+            "20",
+            "--flash-chip",
+            "uc25hq80",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            super::carried_over(&a),
+            [
+                "--mhz",
+                "320",
+                "--usb",
+                "--midi",
+                "MPK",
+                "--midi-ch",
+                "2",
+                "--latency",
+                "20",
+                "--flash-chip",
+                "uc25hq80"
+            ]
+        );
     }
     use super::*;
 
@@ -2628,7 +3695,10 @@ mod tests {
     }
 
     fn args(a: &[&str]) -> Vec<String> {
-        std::iter::once("fm1-live").chain(a.iter().copied()).map(String::from).collect()
+        std::iter::once("fm1-live")
+            .chain(a.iter().copied())
+            .map(String::from)
+            .collect()
     }
 
     #[test]
@@ -2647,10 +3717,23 @@ mod tests {
         assert_eq!((o.remote, o.host, o.headless), (Some(8137), None, false));
         assert!(check_opts(&o).is_ok());
         let o = parse_args(args(&["--remote", "0", "--host", "0.0.0.0", "--headless"])).unwrap();
-        assert_eq!((o.remote, o.host, o.headless), (Some(0), Some("0.0.0.0".parse().unwrap()), true));
+        assert_eq!(
+            (o.remote, o.host, o.headless),
+            (Some(0), Some("0.0.0.0".parse().unwrap()), true)
+        );
         assert!(check_opts(&o).is_ok());
-        assert_eq!(parse_args(args(&["--remote", "1", "--host", "localhost"])).unwrap().host, Some("127.0.0.1".parse().unwrap()));
-        assert_eq!(parse_args(args(&["--remote", "1", "--host", "::1"])).unwrap().host, Some("::1".parse().unwrap()));
+        assert_eq!(
+            parse_args(args(&["--remote", "1", "--host", "localhost"]))
+                .unwrap()
+                .host,
+            Some("127.0.0.1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_args(args(&["--remote", "1", "--host", "::1"]))
+                .unwrap()
+                .host,
+            Some("::1".parse().unwrap())
+        );
         // an address, not a name; a port that is one
         assert!(parse_args(args(&["--remote", "1", "--host", "example.com"])).is_none());
         assert!(parse_args(args(&["--remote", "70000"])).is_none());
@@ -2658,21 +3741,55 @@ mod tests {
         // --host and --headless are the remote's; the remote is the live run's
         assert!(check_opts(&parse_args(args(&["--host", "0.0.0.0"])).unwrap()).is_err());
         assert!(check_opts(&parse_args(args(&["--headless"])).unwrap()).is_err());
-        assert!(check_opts(&parse_args(args(&["--remote", "1", "--shot", "100"])).unwrap()).is_err());
-        assert!(check_opts(&parse_args(args(&["--remote", "1", "--bench", "100"])).unwrap()).is_err());
+        assert!(
+            check_opts(&parse_args(args(&["--remote", "1", "--shot", "100"])).unwrap()).is_err()
+        );
+        assert!(
+            check_opts(&parse_args(args(&["--remote", "1", "--bench", "100"])).unwrap()).is_err()
+        );
     }
 
     #[test]
     fn fw_says_why_it_finds_no_firmware() {
-        let cat = || vec![("felucca".to_string(), "Felucca".to_string(), "0.7".to_string(), "reference/firmwares/felucca.fwsc".to_string())];
-        assert_eq!(catalog_pick(cat(), "felucca"), Ok(("Felucca 0.7".into(), "reference/firmwares/felucca.fwsc".into())));
-        let unknown = catalog_pick(cat(), "feluca").unwrap_err();
-        assert!(unknown.contains("no firmware \"feluca\"") && unknown.contains("--fw list"), "{unknown}");
-        // outside a checkout (web/firmwares.json is not there): nothing to pick from, whatever is asked for
-        for want in ["felucca", "list"] {
-            let none = catalog_pick(Vec::new(), want).unwrap_err();
-            assert!(none.contains("web/firmwares.json") && none.contains("--fwsc FILE"), "{none}");
+        // Hermetic: point the firmware manager at a throwaway data dir and pre-place the package,
+        // so resolution never reads the network or the real home dir.
+        let dir = std::env::temp_dir().join(format!("fm1-live-fwtest-{}", std::process::id()));
+        let web = dir.join("web");
+        let fws = dir.join("firmwares");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&fws).unwrap();
+        // One compact catalog entry; empty package URL + a pre-placed .fwsc = resolved locally.
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(
+            web.join("firmwares.json"),
+            "{ \"firmwares\": [ { \"id\": \"felucca\", \"name\": \"Felucca\", \"version\": \"0.7\", \"package\": \"\" } ] }",
+        )
+        .unwrap();
+        std::fs::write(fws.join("felucca.fwsc"), [0u8; 16]).unwrap();
+
+        let prev = std::env::var_os("FM1_DATA_DIR");
+        std::env::set_var("FM1_DATA_DIR", &dir);
+
+        // A known firmware resolves to the pre-placed local package (name "Felucca 0.7"), not a download.
+        assert_eq!(
+            catalog_pick(Vec::new(), "felucca"),
+            Ok((
+                "Felucca 0.7".to_string(),
+                fws.join("felucca.fwsc").to_string_lossy().into_owned()
+            ))
+        );
+        // An unknown firmware: the catalog was read (non-empty) so it names the miss, with no network.
+        let unknown = catalog_pick(Vec::new(), "feluca").unwrap_err();
+        assert!(
+            unknown.contains("no firmware \"feluca\"") && unknown.contains("catalog"),
+            "{unknown}"
+        );
+
+        match prev {
+            Some(p) => std::env::set_var("FM1_DATA_DIR", p),
+            None => std::env::remove_var("FM1_DATA_DIR"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2681,7 +3798,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (there, gone) = (dir.join("there.fwsc"), dir.join("gone.fwsc"));
         std::fs::write(&there, [0u8; 16]).unwrap();
-        let (there, gone, bank) = (there.to_string_lossy().into_owned(), gone.to_string_lossy().into_owned(), dir.join("gone.syx").to_string_lossy().into_owned());
+        let (there, gone, bank) = (
+            there.to_string_lossy().into_owned(),
+            gone.to_string_lossy().into_owned(),
+            dir.join("gone.syx").to_string_lossy().into_owned(),
+        );
         let said = |a: &[&str]| {
             let o = parse_args(args(a)).unwrap();
             let e = Machine::new(&o).err().expect("nothing to boot");
@@ -2692,7 +3813,10 @@ mod tests {
         assert!(s.starts_with(&format!("cannot read {gone}: ")), "{s}");
         // a package that is there and is none says so itself, once; its bank that is not there is the file named
         let s = said(&["--fwsc", &there]);
-        assert!(s.starts_with(&format!("{there}: ")) && !s.contains("cannot read"), "{s}");
+        assert!(
+            s.starts_with(&format!("{there}: ")) && !s.contains("cannot read"),
+            "{s}"
+        );
         let s = said(&["--fwsc", &there, "--syx", &bank]);
         assert!(s.starts_with(&format!("cannot read {bank}: ")), "{s}");
         // and with no package the image is
@@ -2711,21 +3835,35 @@ mod tests {
     fn seed_needs_flaky_core1() {
         let o = parse_args(args(&["--seed", "3", "--shot", "100"])).unwrap();
         assert!(check_opts(&o).is_err());
-        let o = parse_args(args(&["--seed", "3", "--flaky-core1", "0.1", "--shot", "100"])).unwrap();
+        let o = parse_args(args(&[
+            "--seed",
+            "3",
+            "--flaky-core1",
+            "0.1",
+            "--shot",
+            "100",
+        ]))
+        .unwrap();
         assert!(check_opts(&o).is_ok());
     }
 
     /// Needs reference/firmwares/felucca.fwsc (tools/fetch_firmwares.mjs); skipped without it.
     #[test]
     fn a_shot_records_the_key_it_plays_and_the_audio_starts_after_boot() {
-        let fwsc = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/firmwares/felucca.fwsc");
+        let fwsc = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../reference/firmwares/felucca.fwsc"
+        );
         if !std::path::Path::new(fwsc).exists() {
             return eprintln!("no {fwsc}: skipped");
         }
         let o = parse_args(args(&["--fwsc", fwsc, "--shot", "2000"])).unwrap();
         let mut m = Machine::new(&o).unwrap();
         let at = m.soc.periph.cycle_of_ms(1500);
-        m.soc.periph.script.push_back((at, Action::Key { id: 21, down: true }));
+        m.soc
+            .periph
+            .script
+            .push_back((at, Action::Key { id: 21, down: true }));
         let dir = std::env::temp_dir().join(format!("fm1-live-test-{}", std::process::id()));
         let theme = panel::Theme::by_name("default");
         let mut rec = Recorder::new(&dir.to_string_lossy(), false, m.soc.board, theme).unwrap();
@@ -2739,7 +3877,10 @@ mod tests {
         assert!(!m.soc.periph.audio.is_empty(), "the firmware streams audio");
         let pad = leading_silence(m.soc.periph.audio_frames_so_far(), m.soc.periph.audio.len());
         let pad_ms = pad * 1000 / 44_100;
-        assert!((50..500).contains(&pad_ms), "the DMA started {pad_ms} ms after boot");
+        assert!(
+            (50..500).contains(&pad_ms),
+            "the DMA started {pad_ms} ms after boot"
+        );
         assert_eq!(rec.frame, 100, "a frame every 16 ms over 1600 ms");
         assert!(dir.join("000099.ppm").exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2748,7 +3889,10 @@ mod tests {
     /// Needs reference/firmwares/felucca.fwsc; skipped without it.
     #[test]
     fn the_last_40_ms_of_a_shot_have_frames_too() {
-        let fwsc = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/firmwares/felucca.fwsc");
+        let fwsc = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../reference/firmwares/felucca.fwsc"
+        );
         if !std::path::Path::new(fwsc).exists() {
             return eprintln!("no {fwsc}: skipped");
         }
@@ -2766,7 +3910,10 @@ mod tests {
         }
         let before = rec.frame;
         run_tail(&mut m, 2000, Some(&mut rec), theme).unwrap();
-        assert_eq!(rec.frame, 125, "frames every 16 ms up to 1984 ms ({before} before the tail)");
+        assert_eq!(
+            rec.frame, 125,
+            "frames every 16 ms up to 1984 ms ({before} before the tail)"
+        );
         assert!(dir.join("000124.ppm").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

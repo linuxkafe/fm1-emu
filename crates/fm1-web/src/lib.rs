@@ -16,7 +16,8 @@ use fm1_soc::{machine, Action};
 use std::collections::VecDeque;
 
 #[path = "../../fm1-live/src/panel.rs"]
-#[allow(dead_code)] // (the native window's file: the page has no key velocity from it, and picks themes by number)
+#[allow(dead_code)]
+// (the native window's file: the page has no key velocity from it, and picks themes by number)
 mod panel;
 #[path = "../../fm1-live/src/panel_smk.rs"]
 mod panel_smk;
@@ -89,7 +90,10 @@ impl Pace {
             self.needed = true;
             return true;
         }
-        ahead > 0 && self.burst > frames && self.credit > 0 && queued < frames + ahead.min(self.burst)
+        ahead > 0
+            && self.burst > frames
+            && self.credit > 0
+            && queued < frames + ahead.min(self.burst)
     }
 
     /// A chunk ran `cycles` of emulated time and delivered `arrived` frames in `halves` half buffers.
@@ -124,7 +128,12 @@ impl Pace {
 impl Machine {
     /// A booted machine as the page takes it over.
     fn new(m: machine::Machine) -> Self {
-        Machine { m, audio: VecDeque::new(), started: false, pace: Pace::default() }
+        Machine {
+            m,
+            audio: VecDeque::new(),
+            started: false,
+            pace: Pace::default(),
+        }
     }
 
     /// What a boot takes from the page's settings (`fm1_jit`, `fm1_lcd_timed`, `fm1_flash_part`,
@@ -145,9 +154,18 @@ impl Machine {
     /// (`machine::Machine::restore_sectors`: all of them or none).
     fn restore(&mut self, bytes: &[u8]) -> bool {
         const RECORD: usize = 4096 + 4;
-        if self.started || bytes.len() % RECORD != 0 || bytes.len() > RECORD * 256 { return false; }
-        let sectors: Vec<(u32, &[u8])> =
-            bytes.chunks_exact(RECORD).map(|record| (u32::from_le_bytes(record[..4].try_into().unwrap()), &record[4..])).collect();
+        if self.started || bytes.len() % RECORD != 0 || bytes.len() > RECORD * 256 {
+            return false;
+        }
+        let sectors: Vec<(u32, &[u8])> = bytes
+            .chunks_exact(RECORD)
+            .map(|record| {
+                (
+                    u32::from_le_bytes(record[..4].try_into().unwrap()),
+                    &record[4..],
+                )
+            })
+            .collect();
         self.m.restore_sectors(&sectors).is_ok()
     }
 
@@ -195,7 +213,13 @@ pub extern "C" fn fm1_alloc(len: u32) -> *mut u8 {
 pub unsafe extern "C" fn fm1_boot(ptr: *mut u8, len: u32, entry: u32, mhz: u32) {
     // SAFETY: ptr/len come from fm1_alloc and JS filled them.
     let image = unsafe { Vec::from_raw_parts(ptr, len as usize, len as usize) };
-    unsafe { M = Some(Machine::new(machine::Machine::from_image(image, entry, &Machine::options(mhz)))) };
+    unsafe {
+        M = Some(Machine::new(machine::Machine::from_image(
+            image,
+            entry,
+            &Machine::options(mhz),
+        )))
+    };
 }
 
 /// Boot M-VAVE's stock firmware from its whole update package (.fwsc) at `ptr`, with a DX7
@@ -205,14 +229,23 @@ pub unsafe extern "C" fn fm1_boot(ptr: *mut u8, len: u32, entry: u32, mhz: u32) 
 /// # Safety
 /// As `fm1_boot`, for `ptr` / `len` and (when `syx_len` is not 0) for `syx` / `syx_len`.
 #[no_mangle]
-pub unsafe extern "C" fn fm1_boot_fwsc(ptr: *mut u8, len: u32, syx: *mut u8, syx_len: u32, mhz: u32) -> u32 {
+pub unsafe extern "C" fn fm1_boot_fwsc(
+    ptr: *mut u8,
+    len: u32,
+    syx: *mut u8,
+    syx_len: u32,
+    mhz: u32,
+) -> u32 {
     // SAFETY: as fm1_boot.
     let pkg = unsafe { Vec::from_raw_parts(ptr, len as usize, len as usize) };
-    let bank = (syx_len != 0).then(|| unsafe { Vec::from_raw_parts(syx, syx_len as usize, syx_len as usize) });
+    let bank = (syx_len != 0)
+        .then(|| unsafe { Vec::from_raw_parts(syx, syx_len as usize, syx_len as usize) });
     match machine::Machine::from_package(&pkg, None, &Machine::options(mhz)) {
         Ok(m) => {
             let mut m = Machine::new(m);
-            if bank.as_deref().is_some_and(|b| !m.load_syx(b)) { return 1; }
+            if bank.as_deref().is_some_and(|b| !m.load_syx(b)) {
+                return 1;
+            }
             unsafe { M = Some(m) };
             0
         }
@@ -232,17 +265,25 @@ pub extern "C" fn fm1_xip() -> *const u8 {
     machine().map_or(std::ptr::null(), |m| m.soc.xip.as_ptr())
 }
 #[no_mangle]
-pub extern "C" fn fm1_xip_len() -> u32 { machine().map_or(0, |m| m.soc.xip.len() as u32) }
+pub extern "C" fn fm1_xip_len() -> u32 {
+    machine().map_or(0, |m| m.soc.xip.len() as u32)
+}
 #[no_mangle]
 pub extern "C" fn fm1_flash_base() -> *const u8 {
     machine().map_or(std::ptr::null(), |m| m.flash_base().as_ptr())
 }
 #[no_mangle]
-pub extern "C" fn fm1_flash_len() -> u32 { fm1_soc::FLASH_SIZE as u32 }
+pub extern "C" fn fm1_flash_len() -> u32 {
+    fm1_soc::FLASH_SIZE as u32
+}
 #[no_mangle]
-pub extern "C" fn fm1_flash_revision() -> u32 { machine().map_or(0, |m| m.soc.flash.revision) }
+pub extern "C" fn fm1_flash_revision() -> u32 {
+    machine().map_or(0, |m| m.soc.flash.revision)
+}
 #[no_mangle]
-pub extern "C" fn fm1_flash_busy() -> u32 { machine().is_some_and(|m| m.soc.flash.busy()) as u32 }
+pub extern "C" fn fm1_flash_busy() -> u32 {
+    machine().is_some_and(|m| m.soc.flash.busy()) as u32
+}
 /// Saved sectors (records of a little-endian flash offset and its 4 KiB) over the booted flash.
 /// Returns 0, or 1 when they are not valid, the machine has rendered, or none is booted.
 ///
@@ -296,7 +337,9 @@ pub extern "C" fn fm1_lcd_timed(on: u32) {
 /// fm1_render: the JIT, made then, compiles helper calls that count themselves only if it is.
 #[no_mangle]
 pub extern "C" fn fm1_profile(on: u32) {
-    if let Some(m) = machine() { m.cpu.profile = on != 0; }
+    if let Some(m) = machine() {
+        m.cpu.profile = on != 0;
+    }
 }
 
 static mut PROFILE_JSON: Vec<u8> = Vec::new();
@@ -304,8 +347,17 @@ static mut PROFILE_JSON: Vec<u8> = Vec::new();
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn fm1_profile_report() -> *const u8 {
-    let report = machine().map(|m| format!("[{},{}]", m.cpu.jit_profile_json(),
-        m.cpu1.as_ref().map_or_else(|| "null".to_owned(), |c| c.jit_profile_json()))).unwrap_or_else(|| "[]".to_owned());
+    let report = machine()
+        .map(|m| {
+            format!(
+                "[{},{}]",
+                m.cpu.jit_profile_json(),
+                m.cpu1
+                    .as_ref()
+                    .map_or_else(|| "null".to_owned(), |c| c.jit_profile_json())
+            )
+        })
+        .unwrap_or_else(|| "[]".to_owned());
     unsafe {
         PROFILE_JSON = report.into_bytes();
         PROFILE_JSON.push(0);
@@ -350,7 +402,9 @@ pub extern "C" fn fm1_jit_selftest_detail() -> *const u8 {
 pub unsafe extern "C" fn fm1_bench_script(ptr: *mut u8, len: u32) -> u32 {
     // SAFETY: owned allocation returned by fm1_alloc, consumed exactly once.
     let bytes = unsafe { Vec::from_raw_parts(ptr, len as usize, len as usize) };
-    let Ok(script) = std::str::from_utf8(&bytes) else { return 1 };
+    let Ok(script) = std::str::from_utf8(&bytes) else {
+        return 1;
+    };
     let Some(m) = machine() else { return 1 };
     m.soc.periph.script.clear();
     fm1_soc::script::queue(&mut m.soc, script);
@@ -367,20 +421,32 @@ pub extern "C" fn fm1_render(frames: u32, max_insns: u32) -> u32 {
     #[cfg(target_arch = "wasm32")]
     {
         let per = unsafe { JIT_PER_RENDER };
-        fm1_core::jit_wasm::COMPILE_BUDGET.store(if per == 0 { u32::MAX } else { per }, std::sync::atomic::Ordering::Relaxed);
+        fm1_core::jit_wasm::COMPILE_BUDGET.store(
+            if per == 0 { u32::MAX } else { per },
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
     let frames = frames.min(1024) as usize;
     let ahead = unsafe { AHEAD } as usize;
     let mut spent = 0u32;
     m.pace.begin(frames, m.soc.periph.hz);
     // a cap below what the pace needs would drop out where running for the frames alone did not
-    let max_insns = max_insns.max(m.pace.least(frames, m.soc.periph.hz, ahead).min(u32::MAX as u64) as u32);
-    while spent < max_insns && m.halted().is_none() && m.pace.more(m.audio.len() / 2, frames, ahead) {
+    let max_insns = max_insns.max(
+        m.pace
+            .least(frames, m.soc.periph.hz, ahead)
+            .min(u32::MAX as u64) as u32,
+    );
+    while spent < max_insns && m.halted().is_none() && m.pace.more(m.audio.len() / 2, frames, ahead)
+    {
         let (c0, h0) = (m.soc.periph.cycles, m.soc.periph.audio_halves);
         // (a halt is the machine's to keep: `fm1_halted`)
         let _ = m.run(20_000);
         spent += 20_000;
-        m.pace.ran(m.soc.periph.cycles - c0, m.soc.periph.audio.len() / 2, m.soc.periph.audio_halves - h0);
+        m.pace.ran(
+            m.soc.periph.cycles - c0,
+            m.soc.periph.audio.len() / 2,
+            m.soc.periph.audio_halves - h0,
+        );
         m.audio.extend(m.m.soc.periph.audio.drain(..));
     }
     m.pace.end();
@@ -411,7 +477,11 @@ pub extern "C" fn fm1_ahead(frames: u32) {
 
 /// `fm1_flash_part`'s number as the part.
 fn flash_part(n: u32) -> fm1_soc::FlashPart {
-    if n == 1 { fm1_soc::FlashPart::Uc25hq80 } else { fm1_soc::FlashPart::P25q80 }
+    if n == 1 {
+        fm1_soc::FlashPart::Uc25hq80
+    } else {
+        fm1_soc::FlashPart::P25q80
+    }
 }
 
 /// Which part the FM-1's flash is: 0 the stock Puya P25Q80 (JEDEC 85 60 14), 1 the UC25HQ80
@@ -420,7 +490,9 @@ fn flash_part(n: u32) -> fm1_soc::FlashPart {
 #[no_mangle]
 pub extern "C" fn fm1_flash_part(part: u32) {
     unsafe { FLASH_PART = part };
-    if let Some(m) = machine() { m.soc.set_flash_part(flash_part(part)); }
+    if let Some(m) = machine() {
+        m.soc.set_flash_part(flash_part(part));
+    }
 }
 
 /// A fault on core 1 stops that core alone and cpu0 goes on, as the chip's would (`on` = 1;
@@ -430,19 +502,25 @@ pub extern "C" fn fm1_flash_part(part: u32) {
 #[no_mangle]
 pub extern "C" fn fm1_cpu1_survives(on: u32) {
     unsafe { CPU1_SURVIVES = on != 0 };
-    if let Some(m) = machine() { m.soc.cpu1_survives = on != 0; }
+    if let Some(m) = machine() {
+        m.soc.cpu1_survives = on != 0;
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn fm1_out_l() -> *const f32 {
     #[allow(static_mut_refs)]
-    unsafe { OUT_L.as_ptr() }
+    unsafe {
+        OUT_L.as_ptr()
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn fm1_out_r() -> *const f32 {
     #[allow(static_mut_refs)]
-    unsafe { OUT_R.as_ptr() }
+    unsafe {
+        OUT_R.as_ptr()
+    }
 }
 
 /// The 240x240 RGB565 framebuffer.
@@ -486,7 +564,10 @@ pub extern "C" fn fm1_board() -> u32 {
 #[no_mangle]
 pub extern "C" fn fm1_analog(idx: u32, value: u32) {
     if let Some(m) = machine() {
-        m.soc.periph.apply(&Action::Adc { ch: idx as u8, value: value.min(1023) as u16 });
+        m.soc.periph.apply(&Action::Adc {
+            ch: idx as u8,
+            value: value.min(1023) as u16,
+        });
     }
 }
 
@@ -515,7 +596,10 @@ pub extern "C" fn fm1_pads() -> *const u32 {
 #[no_mangle]
 pub extern "C" fn fm1_key(id: u32, down: u32) {
     if let Some(m) = machine() {
-        m.soc.periph.apply(&Action::Key { id: id as u8, down: down != 0 });
+        m.soc.periph.apply(&Action::Key {
+            id: id as u8,
+            down: down != 0,
+        });
     }
 }
 
@@ -523,7 +607,10 @@ pub extern "C" fn fm1_key(id: u32, down: u32) {
 #[no_mangle]
 pub extern "C" fn fm1_enc(enc: u32, clicks: i32) {
     if let Some(m) = machine() {
-        m.soc.periph.apply(&Action::Enc { enc: enc as u8, clicks });
+        m.soc.periph.apply(&Action::Enc {
+            enc: enc as u8,
+            clicks,
+        });
     }
 }
 
@@ -539,7 +626,10 @@ pub extern "C" fn fm1_midi(b: u32) {
 #[no_mangle]
 pub extern "C" fn fm1_pot(v: u32) {
     if let Some(m) = machine() {
-        m.soc.periph.apply(&Action::Adc { ch: 4, value: v.min(1023) as u16 });
+        m.soc.periph.apply(&Action::Adc {
+            ch: 4,
+            value: v.min(1023) as u16,
+        });
     }
 }
 
@@ -554,7 +644,9 @@ pub extern "C" fn fm1_ms() -> u32 {
 /// costs nothing: a firmware that mostly idles costs about the same at any clock.
 #[no_mangle]
 pub extern "C" fn fm1_idle_ms() -> u32 {
-    machine().map_or(0, |m| (m.soc.periph.skipped * 1000 / m.soc.periph.hz) as u32)
+    machine().map_or(0, |m| {
+        (m.soc.periph.skipped * 1000 / m.soc.periph.hz) as u32
+    })
 }
 
 /// The audio halves the firmware did not refill in time since boot (fm1_soc's `refill`): its own
@@ -654,12 +746,20 @@ pub extern "C" fn panel_theme_name(id: u32) -> *const u8 {
 
 #[no_mangle]
 pub extern "C" fn panel_width() -> u32 {
-    if unsafe { PANEL_BOARD } == 1 { panel_smk::W as u32 } else { panel::W as u32 }
+    if unsafe { PANEL_BOARD } == 1 {
+        panel_smk::W as u32
+    } else {
+        panel::W as u32
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn panel_height() -> u32 {
-    if unsafe { PANEL_BOARD } == 1 { panel_smk::H as u32 } else { panel::H as u32 }
+    if unsafe { PANEL_BOARD } == 1 {
+        panel_smk::H as u32
+    } else {
+        panel::H as u32
+    }
 }
 
 /// Where the page writes the LCD frame (240*240 RGB565) before `panel_draw`.
@@ -713,7 +813,11 @@ pub extern "C" fn panel_draw() -> *const u8 {
         let smk = PANEL_BOARD == 1;
         let theme = &panel::THEMES[PANEL_THEME_ID.min(panel::THEMES.len() as u32 - 1) as usize].2;
         if PANEL_BASE.is_empty() {
-            PANEL_BASE = if smk { panel_smk::base() } else { panel::base(theme) };
+            PANEL_BASE = if smk {
+                panel_smk::base()
+            } else {
+                panel::base(theme)
+            };
             PANEL_BUF = vec![0; PANEL_BASE.len()];
             PANEL_DRAWN = None;
         }
@@ -726,7 +830,16 @@ pub extern "C" fn panel_draw() -> *const u8 {
             let st = panel_smk::State {
                 lcd: &PANEL_LCD,
                 enc_clicks: &PANEL_ENC,
-                turning: &[PANEL_TURN[0], PANEL_TURN[1], PANEL_TURN[2], PANEL_TURN[3], PANEL_TURN[4], PANEL_TURN[5], PANEL_TURN[6], PANEL_TURN[7]],
+                turning: &[
+                    PANEL_TURN[0],
+                    PANEL_TURN[1],
+                    PANEL_TURN[2],
+                    PANEL_TURN[3],
+                    PANEL_TURN[4],
+                    PANEL_TURN[5],
+                    PANEL_TURN[6],
+                    PANEL_TURN[7],
+                ],
                 down: &PANEL_DOWN,
                 leds: &std::array::from_fn(|k| PANEL_LEDS[k]),
                 pads: &PANEL_PADS,
@@ -747,6 +860,8 @@ pub extern "C" fn panel_draw() -> *const u8 {
                 down: &std::array::from_fn(|i| PANEL_DOWN[i]),
                 leds: &PANEL_LEDS,
                 turning: &std::array::from_fn(|i| PANEL_TURN[i]),
+                selected_left: None,
+                selected_right: None,
             };
             if !st.changed(drawn, ()) {
                 return std::ptr::null();
@@ -823,8 +938,17 @@ mod persistence_tests {
     use fm1_core::Bus;
     fn blank() -> Machine {
         // Raw flash and its decrypted XIP view deliberately differ.
-        let st = fm1_soc::Stock { xip: vec![0x55; 0x80000], flash: vec![0xaa; fm1_soc::FLASH_SIZE], entry: 0x02000120,
-            board: fm1_soc::Board::Fm1, identity: String::new(), key: 0, app_end: 0, usr: None, usr_layout: fm1_soc::fwsc::UsrLayout::FM1 };
+        let st = fm1_soc::Stock {
+            xip: vec![0x55; 0x80000],
+            flash: vec![0xaa; fm1_soc::FLASH_SIZE],
+            entry: 0x02000120,
+            board: fm1_soc::Board::Fm1,
+            identity: String::new(),
+            key: 0,
+            app_end: 0,
+            usr: None,
+            usr_layout: fm1_soc::fwsc::UsrLayout::FM1,
+        };
         Machine::new(machine::Machine::from_stock(st, &Machine::options(100)))
     }
     fn record(at: u32, value: u8) -> Vec<u8> {
@@ -844,13 +968,25 @@ mod persistence_tests {
         assert_eq!(m.soc.read32(0x02070000), 0xaaaaaa12);
         assert_eq!(m.soc.read32(0x02071000), 0xffffffff);
         assert_eq!(m.soc.read32(0x02072000), 0x55555555);
-        assert_eq!((m.soc.flash.mem[0x74000], m.flash_base()[0x74000], m.soc.flash.revision), (0x12, 0xaa, 2));
+        assert_eq!(
+            (
+                m.soc.flash.mem[0x74000],
+                m.flash_base()[0x74000],
+                m.soc.flash.revision
+            ),
+            (0x12, 0xaa, 2)
+        );
     }
     #[test]
     fn invalid_restore_is_atomic_and_restore_is_boot_only() {
         let mut m = blank();
-        for bytes in [record(1, 0), record(1 << 20, 0), vec![0; 10],
-            [record(0, 0), record(0, 1)].concat(), [record(0, 0), record(7, 0)].concat()] {
+        for bytes in [
+            record(1, 0),
+            record(1 << 20, 0),
+            vec![0; 10],
+            [record(0, 0), record(0, 1)].concat(),
+            [record(0, 0), record(7, 0)].concat(),
+        ] {
             assert!(!m.restore(&bytes));
             assert_eq!(m.soc.flash.mem, m.flash_base());
         }
@@ -867,7 +1003,10 @@ mod persistence_tests {
         m.usr = Some(0xe0000);
         assert!(m.restore(&record(0x74000, 0x17)));
         assert!(m.load_syx(&bank));
-        assert!(m.soc.flash.mem[0xe0000..] != m.flash_base()[0xe0000..] && m.soc.flash.mem[0x74000] == 0x17);
+        assert!(
+            m.soc.flash.mem[0xe0000..] != m.flash_base()[0xe0000..]
+                && m.soc.flash.mem[0x74000] == 0x17
+        );
         assert!(!m.load_syx(&[1, 2, 3]));
         m.started = true;
         assert!(!m.load_syx(&bank));
@@ -899,7 +1038,11 @@ mod pace_tests {
             let (t0, mut spent) = (t, 0);
             while spent < max_insns && pace.more(queued, frames, ahead) {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let c = if seed >> 28 == 0 { 300_000 } else { 15_000 + (seed >> 16) as u64 % 10_000 };
+                let c = if seed >> 28 == 0 {
+                    300_000
+                } else {
+                    15_000 + (seed >> 16) as u64 % 10_000
+                };
                 t += c;
                 spent += 20_000;
                 let (mut arrived, mut halves) = (0, 0);
@@ -939,11 +1082,20 @@ mod pace_tests {
                 let (even, deepest, short) = simulate(half, 1024, hz, false);
                 assert_eq!(short, 0);
                 // without: a quantum runs a whole half buffer's time (less one chunk's slack)
-                assert!(bursty > (half / 128) as f64 - 0.6, "{half} at {hz}: {bursty}");
+                assert!(
+                    bursty > (half / 128) as f64 - 0.6,
+                    "{half} at {hz}: {bursty}"
+                );
                 // with: about one share (plus the chunks idle skipping stretches), and at most a
                 // half buffer and a quantum queued ahead
-                assert!(even < 1.6 + 300_000.0 * AUDIO_HZ as f64 / (128 * hz) as f64, "{half} at {hz}: {even}");
-                assert!(deepest <= half + 128, "{half} at {hz}: {deepest} frames ahead");
+                assert!(
+                    even < 1.6 + 300_000.0 * AUDIO_HZ as f64 / (128 * hz) as f64,
+                    "{half} at {hz}: {even}"
+                );
+                assert!(
+                    deepest <= half + 128,
+                    "{half} at {hz}: {deepest} frames ahead"
+                );
             }
         }
     }
@@ -952,7 +1104,10 @@ mod pace_tests {
     fn half_buffers_no_larger_than_a_quantum_run_as_without() {
         // they make even work as they are: running ahead would only add latency
         for half in [64, 128] {
-            assert_eq!(simulate(half, 1024, 240_000_000, false), simulate(half, 0, 240_000_000, false));
+            assert_eq!(
+                simulate(half, 1024, 240_000_000, false),
+                simulate(half, 0, 240_000_000, false)
+            );
         }
     }
 

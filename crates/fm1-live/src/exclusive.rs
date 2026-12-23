@@ -6,7 +6,9 @@
 use crate::AudioRing;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use wasapi::{calculate_period_100ns, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+use wasapi::{
+    calculate_period_100ns, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
+};
 
 /// A format the device may take: rate, bits stored, bits valid, float.
 #[derive(Clone, Copy, Debug)]
@@ -20,18 +22,62 @@ struct Fmt {
 /// The firmware's own rate first (no resampling), then 48 kHz; 16-bit first (what most
 /// devices take in exclusive mode), then 24 and 32.
 const TRY: [Fmt; 8] = [
-    Fmt { rate: 44_100, store: 16, valid: 16, float: false },
-    Fmt { rate: 48_000, store: 16, valid: 16, float: false },
-    Fmt { rate: 44_100, store: 24, valid: 24, float: false },
-    Fmt { rate: 48_000, store: 24, valid: 24, float: false },
-    Fmt { rate: 44_100, store: 32, valid: 24, float: false },
-    Fmt { rate: 48_000, store: 32, valid: 24, float: false },
-    Fmt { rate: 44_100, store: 32, valid: 32, float: true },
-    Fmt { rate: 48_000, store: 32, valid: 32, float: true },
+    Fmt {
+        rate: 44_100,
+        store: 16,
+        valid: 16,
+        float: false,
+    },
+    Fmt {
+        rate: 48_000,
+        store: 16,
+        valid: 16,
+        float: false,
+    },
+    Fmt {
+        rate: 44_100,
+        store: 24,
+        valid: 24,
+        float: false,
+    },
+    Fmt {
+        rate: 48_000,
+        store: 24,
+        valid: 24,
+        float: false,
+    },
+    Fmt {
+        rate: 44_100,
+        store: 32,
+        valid: 24,
+        float: false,
+    },
+    Fmt {
+        rate: 48_000,
+        store: 32,
+        valid: 24,
+        float: false,
+    },
+    Fmt {
+        rate: 44_100,
+        store: 32,
+        valid: 32,
+        float: true,
+    },
+    Fmt {
+        rate: 48_000,
+        store: 32,
+        valid: 32,
+        float: true,
+    },
 ];
 
 fn wave(f: Fmt) -> WaveFormat {
-    let st = if f.float { SampleType::Float } else { SampleType::Int };
+    let st = if f.float {
+        SampleType::Float
+    } else {
+        SampleType::Int
+    };
     WaveFormat::new(f.store, f.valid, &st, f.rate, 2, None)
 }
 
@@ -53,14 +99,17 @@ pub fn start(ring: Arc<AudioRing>) -> Result<String, String> {
             };
             if started.load(Ordering::Relaxed) {
                 // start() has returned: nobody reads `tx` now
-                eprintln!("exclusive audio stopped: {e}; the emulation goes by the clock, without sound");
+                eprintln!(
+                    "exclusive audio stopped: {e}; the emulation goes by the clock, without sound"
+                );
                 ring.dead.store(true, Ordering::Relaxed);
             } else {
                 let _ = tx.send(Err(e));
             }
         })
         .map_err(|e| e.to_string())?;
-    rx.recv().unwrap_or_else(|_| Err("the audio thread stopped".into()))
+    rx.recv()
+        .unwrap_or_else(|_| Err("the audio thread stopped".into()))
 }
 
 /// The thread in MMCSS's "Pro Audio" task (the scheduling Windows gives audio threads) while it
@@ -103,10 +152,17 @@ impl Drop for ProAudio {
     }
 }
 
-fn run(ring: Arc<AudioRing>, ready: &std::sync::mpsc::Sender<Result<String, String>>, started: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+fn run(
+    ring: Arc<AudioRing>,
+    ready: &std::sync::mpsc::Sender<Result<String, String>>,
+    started: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
     let _ = wasapi::initialize_mta();
     let e = |e: wasapi::WasapiError| e.to_string();
-    let device = DeviceEnumerator::new().map_err(e)?.get_default_device(&Direction::Render).map_err(e)?;
+    let device = DeviceEnumerator::new()
+        .map_err(e)?
+        .get_default_device(&Direction::Render)
+        .map_err(e)?;
     let mut client = device.get_iaudioclient().map_err(e)?;
     // the first format the device takes
     let mut chosen = None;
@@ -116,18 +172,29 @@ fn run(ring: Arc<AudioRing>, ready: &std::sync::mpsc::Sender<Result<String, Stri
             break;
         }
     }
-    let (fmt, wf) = chosen.ok_or("the device takes none of 44.1 / 48 kHz at 16, 24 or 32 bits in exclusive mode")?;
+    let (fmt, wf) = chosen
+        .ok_or("the device takes none of 44.1 / 48 kHz at 16, 24 or 32 bits in exclusive mode")?;
     let (_, min_period) = client.get_device_period().map_err(e)?;
     // the shortest period, its buffer aligned to 128 bytes (Intel HDA devices need that)
-    let period = client.calculate_aligned_period_near(min_period, Some(128), &wf).map_err(e)?;
+    let period = client
+        .calculate_aligned_period_near(min_period, Some(128), &wf)
+        .map_err(e)?;
     let mode = StreamMode::EventsExclusive { period_hns: period };
     if let Err(first) = client.initialize_client(&wf, &Direction::Render, &mode) {
         // AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED and kin: the buffer the device would take, again
-        let frames = client.get_buffer_size().map_err(|_| format!("exclusive mode: {first}"))?;
+        let frames = client
+            .get_buffer_size()
+            .map_err(|_| format!("exclusive mode: {first}"))?;
         let aligned = calculate_period_100ns(frames as i64, fmt.rate as i64);
         client = device.get_iaudioclient().map_err(e)?;
         client
-            .initialize_client(&wf, &Direction::Render, &StreamMode::EventsExclusive { period_hns: aligned })
+            .initialize_client(
+                &wf,
+                &Direction::Render,
+                &StreamMode::EventsExclusive {
+                    period_hns: aligned,
+                },
+            )
             .map_err(|e2| format!("exclusive mode: {first}; with an aligned period: {e2}"))?;
     }
     let event = client.set_get_eventhandle().map_err(e)?;
@@ -161,8 +228,12 @@ fn run(ring: Arc<AudioRing>, ready: &std::sync::mpsc::Sender<Result<String, Stri
                 match (fmt.float, fmt.store) {
                     (true, _) => data.extend_from_slice(&s.to_le_bytes()),
                     (false, 16) => data.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes()),
-                    (false, 24) => data.extend_from_slice(&((s * 8_388_607.0) as i32).to_le_bytes()[..3]),
-                    (false, _) => data.extend_from_slice(&(((s * 8_388_607.0) as i32) << 8).to_le_bytes()),
+                    (false, 24) => {
+                        data.extend_from_slice(&((s * 8_388_607.0) as i32).to_le_bytes()[..3])
+                    }
+                    (false, _) => {
+                        data.extend_from_slice(&(((s * 8_388_607.0) as i32) << 8).to_le_bytes())
+                    }
                 }
             }
         }
@@ -180,7 +251,10 @@ fn run(ring: Arc<AudioRing>, ready: &std::sync::mpsc::Sender<Result<String, Stri
     started.store(true, Ordering::Relaxed);
     let _ = ready.send(Ok(format!(
         "audio: WASAPI exclusive, {} Hz {}-bit{}, {} frames a period ({ms:.1} ms)",
-        fmt.rate, fmt.valid, if fmt.float { " float" } else { "" }, buffer
+        fmt.rate,
+        fmt.valid,
+        if fmt.float { " float" } else { "" },
+        buffer
     )));
     loop {
         if event.wait_for_event(1000).is_err() {

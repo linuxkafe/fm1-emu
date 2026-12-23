@@ -31,7 +31,12 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { down: [false; 41], enc: [0; 7], pot: None, events: Vec::new() }
+        View {
+            down: [false; 41],
+            enc: [0; 7],
+            pot: None,
+            events: Vec::new(),
+        }
     }
 }
 
@@ -67,7 +72,13 @@ impl Ctl {
 
     /// Whether the input named `name` goes through the profile.
     pub fn maps(&self, name: &str) -> bool {
-        self.on && (!self.auto || fm1_map::pick_named(std::slice::from_ref(self.mapper.lock().unwrap().profile()), name).is_some())
+        self.on
+            && (!self.auto
+                || fm1_map::pick_named(
+                    std::slice::from_ref(self.mapper.lock().unwrap().profile()),
+                    name,
+                )
+                .is_some())
     }
 
     /// One message from a MIDI input (the lock order: mapper, then view).
@@ -86,8 +97,16 @@ impl Ctl {
         });
         if msg.first() != Some(&0xf8) && msg.first() != Some(&0xfe) {
             let bytes: Vec<String> = msg.iter().map(|b| format!("{b:02x}")).collect();
-            let what = if outs.is_empty() { "(dropped)".to_string() } else { outs.join(", ") };
-            eprintln!("midi in {:<9} {:<22} -> {what}", bytes.join(" "), name_of(msg));
+            let what = if outs.is_empty() {
+                "(dropped)".to_string()
+            } else {
+                outs.join(", ")
+            };
+            eprintln!(
+                "midi in {:<9} {:<22} -> {what}",
+                bytes.join(" "),
+                name_of(msg)
+            );
         }
     }
 
@@ -109,7 +128,9 @@ pub fn apply(o: Out, tx: &mpsc::Sender<Action>, v: &mut View, midi_ch: u8) {
     match o {
         Out::Key { id, down, vel } => {
             if down && id >= fm1_map::KEY0 {
-                let _ = tx.send(Action::KeyVel { vel: vel.clamp(1, 127) });
+                let _ = tx.send(Action::KeyVel {
+                    vel: vel.clamp(1, 127),
+                });
             }
             let _ = tx.send(Action::Key { id, down });
             if let Some(d) = v.down.get_mut(id as usize) {
@@ -144,13 +165,13 @@ pub fn apply(o: Out, tx: &mpsc::Sender<Action>, v: &mut View, midi_ch: u8) {
 }
 
 /// The target of a panel control (a key: the key zone, learned so the note pressed plays it).
-pub fn target_of(c: panel::Ctl) -> Target {
-    match c {
+pub fn target_of(c: panel::Ctl) -> Option<Target> {
+    Some(match c {
         panel::Ctl::Enc(i) => Target::Enc(ENCS[i].1),
         panel::Ctl::Pot => Target::Master,
         panel::Ctl::Btn(id) => Target::Button(id),
         panel::Ctl::Key(id) => Target::Key(id - fm1_map::KEY0),
-    }
+    })
 }
 
 /// The profile `--map` asks for: "auto" (the one made for a MIDI input, by its name; none if no
@@ -165,22 +186,45 @@ pub fn choose(want: &str, inputs: &[String]) -> Result<Option<Profile>, String> 
     }
     if want.ends_with(".json") {
         let s = std::fs::read_to_string(want).map_err(|e| format!("{want}: {e}"))?;
-        return Profile::from_json(&s).map(Some).map_err(|e| format!("{want}: {e}"));
+        return Profile::from_json(&s)
+            .map(Some)
+            .map_err(|e| format!("{want}: {e}"));
     }
     if want != "auto" {
-        return all.iter().find(|p| p.name.eq_ignore_ascii_case(want)).cloned().map(Some)
-            .ok_or_else(|| format!("no controller profile {want:?} (have: {})", all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+        return all
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(want))
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "no controller profile {want:?} (have: {})",
+                    all.iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
     }
     // the first input with a profile made for it; else none (not the generic profile: a keyboard
     // or a DAW's port plays the firmware's MIDI IN as it always has)
-    Ok(inputs.iter().find_map(|i| fm1_map::pick_named(&all, i)).cloned())
+    Ok(inputs
+        .iter()
+        .find_map(|i| fm1_map::pick_named(&all, i))
+        .cloned())
 }
 
 /// A message, for people: "note on ch1 C3 (48) vel 90".
 fn name_of(msg: &[u8]) -> String {
-    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     let note = |n: u8| format!("{}{} ({n})", N[n as usize % 12], n as i32 / 12 - 1);
-    let (Some(&st), d1, d2) = (msg.first(), msg.get(1).copied().unwrap_or(0), msg.get(2).copied().unwrap_or(0)) else {
+    let (Some(&st), d1, d2) = (
+        msg.first(),
+        msg.get(1).copied().unwrap_or(0),
+        msg.get(2).copied().unwrap_or(0),
+    ) else {
         return String::new();
     };
     let ch = (st & 0x0f) + 1;
@@ -197,18 +241,36 @@ fn name_of(msg: &[u8]) -> String {
 
 /// What the mapper did, for the log: "panel key C4 down", "SELECT +1", "MIDI IN 9f 30 5a".
 fn describe(o: &Out) -> String {
-    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     match *o {
         Out::Key { id, down, .. } if id >= fm1_map::KEY0 => {
             let n = 53 + (id - fm1_map::KEY0) as usize; // the panel's first key is F3
-            format!("panel key {}{} {}", N[n % 12], n / 12 - 1, if down { "down" } else { "up" })
+            format!(
+                "panel key {}{} {}",
+                N[n % 12],
+                n / 12 - 1,
+                if down { "down" } else { "up" }
+            )
         }
-        Out::Key { id, down, .. } => format!("button {} {}", Target::Button(id), if down { "down" } else { "up" }),
+        Out::Key { id, down, .. } => format!(
+            "button {} {}",
+            Target::Button(id),
+            if down { "down" } else { "up" }
+        ),
         Out::Enc { enc, clicks } => format!("{} {clicks:+}", Target::Enc(enc)),
         Out::Adc { value, .. } => format!("MASTER {value}"),
         Out::Midi { bytes, len } => {
-            let b: Vec<String> = bytes[..len as usize].iter().map(|b| format!("{b:02x}")).collect();
-            format!("MIDI IN {} ({})", b.join(" "), name_of(&bytes[..len as usize]))
+            let b: Vec<String> = bytes[..len as usize]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            format!(
+                "MIDI IN {} ({})",
+                b.join(" "),
+                name_of(&bytes[..len as usize])
+            )
         }
         Out::Record => "record".into(),
         Out::Labels => "labels".into(),
