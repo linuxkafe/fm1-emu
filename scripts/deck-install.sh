@@ -37,20 +37,24 @@ fi
 BIN_DIR="$HOME/bin"
 mkdir -p "$BIN_DIR"
 
-# Download archive
-ARCHIVE_URL="https://github.com/linuxkafe/fm1-emu/releases/download/$VERSION/fm1-emu-$VERSION-linux-arm64.tar.gz"
-TEMP_DIR="$(mktemp -d)"
-echo "Downloading fm1-live binary..."
-curl -L -o "$TEMP_DIR/archive.tar.gz" "$ARCHIVE_URL"
-tar -xzf "$TEMP_DIR/archive.tar.gz" -C "$BIN_DIR"
-chmod +x "$BIN_DIR/fm1-live" "$BIN_DIR/fm1-emu"
+# Download binary (x86_64 Steam Deck)
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64) ARCH_TAG="x86_64" ;;
+  aarch64|arm64) ARCH_TAG="aarch64" ;;
+  *) echo "Unsupported arch: $ARCH"; exit 1 ;;
+esac
+BINARY_URL="https://github.com/linuxkafe/fm1-emu/releases/download/$VERSION/fm1-live-$ARCH_TAG"
+echo "Downloading fm1-live binary ($ARCH_TAG)..."
+curl -fL -o "$BIN_DIR/fm1-live" "$BINARY_URL"
+chmod +x "$BIN_DIR/fm1-live"
 
 # Create launcher script
 cat > "$BIN_DIR/start.sh" << 'LAUNCHER'
 #!/bin/sh
 # fm1-live launcher for Steam Deck
-# First sync firmware catalog, then boot default (felucca)
-exec "$HOME/bin/fm1-live" --fw sync
+# Boot last-used firmware (defaults to felucca). Use --fw <name> to override.
+exec "$HOME/bin/fm1-live" "$@"
 LAUNCHER
 chmod +x "$BIN_DIR/start.sh"
 
@@ -77,9 +81,6 @@ fi
 if [ -f "$SCRIPT_DIR/../share/fm1-banner.png" ]; then
     cp "$SCRIPT_DIR/../share/fm1-banner.png" "$ICON_DIR/fm1-banner.png"
 fi
-
-# Cleanup
-rm -rf "$TEMP_DIR"
 
 echo ""
 echo "Installation complete!"
