@@ -92,6 +92,9 @@ jobs:
           path: reference/firmwares
 
       - name: Build fm1-live
+        env:
+          FM1_GIT: ${{ github.sha }}
+          FM1_GIT_DATE: ${{ github.event.head_commit.timestamp }}
         run: cargo build --release -p fm1-live
 
       # (a shard is about 50 firmwares. Up to 20 of them missing or rebuilt upstream still pass:
