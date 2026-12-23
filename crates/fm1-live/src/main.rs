@@ -2683,9 +2683,14 @@ fn main() {
     win.set_target_fps(60);
     #[cfg(target_os = "linux")]
     {
-        let icon_words: &[u64] = include!(concat!(env!("OUT_DIR"), "/icon_data.rs"));
-        if !icon_words.is_empty() {
-            let _ = minifb::Icon::try_from(icon_words).map(|i| win.set_icon(i));
+        // minifb panics on Wayland when setting icon at runtime ("create a .desktop file!")
+        let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland");
+        if !on_wayland {
+            let icon_words: &[u64] = include!(concat!(env!("OUT_DIR"), "/icon_data.rs"));
+            if !icon_words.is_empty() {
+                let _ = minifb::Icon::try_from(icon_words).map(|i| win.set_icon(i));
+            }
         }
     }
     if let Some((x, y)) = at {
