@@ -36,6 +36,7 @@ modules:
       - cargo build --release -p fm1-live
       - install -Dm755 target/release/fm1-live /app/bin/fm1-live
       - install -Dm644 share/fm1-icon.png /app/share/icons/hicolor/512x512/apps/io.github.linuxkafe.fm1-emu.png
+      - install -Dm644 share/fm1-banner.png /app/share/backgrounds/io.github.linuxkafe.fm1-emu-banner.png
       - install -Dm644 flatpak/io.github.linuxkafe.fm1-emu.desktop /app/share/applications/io.github.linuxkafe.fm1-emu.desktop
       - install -Dm644 flatpak/io.github.linuxkafe.fm1-emu.metainfo.xml /app/share/metainfo/io.github.linuxkafe.fm1-emu.metainfo.xml
     sources:

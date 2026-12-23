@@ -15,17 +15,21 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
   - If raw multi-touch is unavailable (Deck not in `input` group), chord-hold mode activates
   - Chord mode: glide across keys to accumulate a chord, lift to latching
 
-- **Firmware menu**: 
+- **Firmware menu**:
   - Open with Start (btn 9) or F5
-  - Navigate with D-pad/Up-Down or wheel/drag
+  - Navigate with D-pad/Up-Down, mouse wheel, or trackp**ad (vertical drag)**
   - A/Enter: boot selected firmware
   - X: toggle favorite (star)
-  - B/Esc/Back: close menu
+  - Y/Delete: remove local firmware package
+  - Back (btn 8): close menu (keeps previous firmware outside menu)
   - Favorites persist in `~/.local/share/fm1-emu/favorites.json`
 
-- **R3 theme cycling**: Press R3 (btn 11) to cycle panel themes
+- **R3 theme cycling**: Press R3 (btn 11) to cycle panel themes (works also in menu)
   - default, cool-gray, black, orange, black-green, purple, white-blue
   - Note: R3 no longer toggles fine/normal speed (speed is env-tunable via `FM1_PAD_FINE`)
+
+- **Add external firmware**: Use `--fw add <id>` to install firmware from thehub.com
+  - Example: `fm1-live --fw add infekted`
 
 - **One-click installer**: Run `scripts/deck-install.sh` to install
 
@@ -109,6 +113,7 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 | `FM1_PAD_DEAD` | 0.42 | Stick dead zone |
 | `FM1_PAD_SPEED` | 4.0 | Knob clicks/sec at full deflection |
 | `FM1_PAD_FINE` | 1.2 | Fine speed multiplier |
+| `FM1_PAD_ABSOLUTE` | 0 | Sticks map directly to knob position (0=off, 1=on) |
 | `FM1_CHORD_HOLD` | auto | Chord hold mode (0=off, 1=on, auto=detect) |
 | `FM1_HOLD_MS` | 1200 | Chord timeout in milliseconds |
 
