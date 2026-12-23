@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.linuxkafe.fm1-emu</id>
+  <name>FM-1</name>
+  <summary>FM-1 synthesizer emulator</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      FM-1 is a synthesizer emulator based on fm1-emu, adapted for the Steam Deck with
+      gamepad knob control, touchscreen support, firmware management, and recording.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.linuxkafe.fm1-emu.desktop</launchable>
+  <provides>
+    <binary>fm1-live</binary>
+  </provides>
+  <categories>
+    <category>Audio</category>
+    <category>Music</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <url type="homepage">https://github.com/linuxkafe/fm1-emu</url>
+  <releases>
+    <release version="0.7.0" date="2026-12-23"/>
+  </releases>
+</component>

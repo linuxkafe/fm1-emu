@@ -1,0 +1,43 @@
+app-id: io.github.linuxkafe.fm1-emu
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: fm1-live
+finish-args:
+  # Display
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  # Audio (cpal uses ALSA; PipeWire/Pulse socket helps on modern desktops)
+  - --socket=pulseaudio
+  # Raw evdev touch/gamepad on Steam Deck + audio devices
+  - --device=all
+  # Recordings
+  - --filesystem=xdg-music
+  # Network for firmware catalog/downloads
+  - --share=network
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/fm1-live/cargo
+    FM1_GIT: flatpak
+    FM1_GIT_DATE: "1970-01-01T00:00:00Z"
+modules:
+  - name: fm1-live
+    buildsystem: simple
+    build-options:
+      # Local builds need network for cargo deps. For Flathub, vendor deps and remove this.
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml || cargo fetch --manifest-path Cargo.toml
+      - cargo build --release -p fm1-live
+      - install -Dm755 target/release/fm1-live /app/bin/fm1-live
+      - install -Dm644 share/fm1-icon.png /app/share/icons/hicolor/512x512/apps/io.github.linuxkafe.fm1-emu.png
+      - install -Dm644 flatpak/io.github.linuxkafe.fm1-emu.desktop /app/share/applications/io.github.linuxkafe.fm1-emu.desktop
+      - install -Dm644 flatpak/io.github.linuxkafe.fm1-emu.metainfo.xml /app/share/metainfo/io.github.linuxkafe.fm1-emu.metainfo.xml
+    sources:
+      - type: dir
+        path: ..

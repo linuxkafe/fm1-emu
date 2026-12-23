@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=FM-1
+Comment=FM-1 synthesizer emulator
+Exec=fm1-live
+Icon=io.github.linuxkafe.fm1-emu
+Terminal=false
+Type=Application
+Categories=Audio;AudioVideo;Music;
+Keywords=synthesizer;fm;music;
+StartupWMClass=fm1-live
