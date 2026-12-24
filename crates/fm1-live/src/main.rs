@@ -205,6 +205,8 @@ struct Opts {
     check_update: bool,
     /// --update-now: download and install the latest release, then exit and restart
     update_now: bool,
+    /// --no-auto-update: disable the background check at startup
+    no_auto_update: bool,
 }
 
 /// The firmware catalog: upstream entries plus hub-only firmwares (e.g. `infekt`).
@@ -280,6 +282,7 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         touch_probe: false,
         check_update: false,
         update_now: false,
+        no_auto_update: false,
     };
     let mut i = 1;
     while i < a.len() {
@@ -315,6 +318,11 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         }
         if a[i] == "--update-now" {
             o.update_now = true;
+            i += 1;
+            continue;
+        }
+        if a[i] == "--no-auto-update" {
+            o.no_auto_update = true;
             i += 1;
             continue;
         }
@@ -2904,7 +2912,9 @@ fn main() {
     #[cfg(target_os = "linux")]
     let mut fingers: Vec<Finger> = Vec::new();
     // Auto-update in background: check for a newer release and notify the main loop
-    let auto_update_enabled = !o.headless && std::env::var("FM1_AUTO_UPDATE").ok().as_deref() != Some("0");
+    let auto_update_enabled = !o.headless
+        && !o.no_auto_update
+        && std::env::var("FM1_AUTO_UPDATE").ok().as_deref() != Some("0");
     let (update_tx, update_rx) = mpsc::channel();
     if auto_update_enabled {
         std::thread::spawn(move || {
