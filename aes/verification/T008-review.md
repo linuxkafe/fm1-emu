@@ -14,17 +14,25 @@ Evidence: `vendor/minifb/src/os/posix/wayland.rs` (`touch_capable`), the Deck's
 `wayland-info` dump (`capabilities: pointer keyboard touch`).
 
 ### F2 — "No sudo ever" claim
-**SUPORTADA at the mechanism level; NÃO-VERIFICÁVEL end-to-end.** The touch
-data path is fully inside the display server's protocol surface (wl_touch /
-XInput2), which needs no device files. The one unproven link is that KWin
-actually *delivers* FTS3528 events via `wl_touch` (it also exposes the panel as
-a `zwp_tablet` pen-tablet — if KWin configured it tablet-only, `wl_touch` stays
-silent and chord-hold remains the fallback — graceful, but the ticket goal
-fails). First probe run: `events: 0`, **inconclusive** because the probe window
-never committed a buffer (a committed surface is required for delivery); fixed
-in `a2e320e`. The on-device re-test is the deciding experiment.
-Mitigation until then: raw evdev opt-in (`FM1_TOUCH=evdev`) is intact and
-unit-tested.
+**SUPORTADA end-to-end (resolved 2026-12-24).** The touch data path is fully
+inside the display server's protocol surface (wl_touch / XInput2), which needs
+no device files. The deciding experiment ran on the Deck (`a2e320e` build,
+desktop session, regular `deck` user, no sudo/ACL anywhere): the probe printed
+`seat touch=true` and then a real event sequence —
+
+```
+touch: Down { id: 0, x: 440.53125, y: 360.40234 }
+touch: Down { id: 1, x: 248.67969, y: 220.57813 }   ← two fingers simultaneously
+touch: Motion { id: 0, x: 440.53125, y: 359.40625 } … (glide, ~1px/step)
+touch: Up { id: 0 }
+touch: Up { id: 1 }
+```
+
+— i.e. KWin *does* route the FTS3528 through `wl_touch` (the earlier
+`events: 0` run was the uncommitted probe window, exactly as diagnosed; the
+`zwp_tablet` tablet-only contingency did not materialize and T009 is
+cancelled). Raw evdev opt-in (`FM1_TOUCH=evdev`) remains as a documented
+workaround for exotic configurations.
 
 ### F3 — Double notes from the compositor's synthetic pointer
 **SUPORTADA.** `suppress_pointer` covers active contacts + a 180 ms cooldown

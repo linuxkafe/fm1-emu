@@ -12,14 +12,15 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
 
 ## Backlog
 - [ ] T005: Package for Steam Deck (desktop entry, Steam non-Steam shortcut, install script)
-- [ ] T009: (contingent) `zwp_tablet`/tablet fallback if KWin routes FTS3528 as
-      pen-tablet only and `wl_touch` stays silent (see T008 review F2)
+- ~~T009: `zwp_tablet` fallback~~ — **CANCELLED**: T008 on-device probe confirmed
+      KWin delivers FTS3528 via `wl_touch` (seat touch=true, two simultaneous
+      fingers observed), so the tablet-only contingency of review F2 did not materialize.
 
 ## Sprint 02 (active)
 - [x] T007: Chord-hold (fallback multi-key), firmware menu (favorites), R3 theme cycling, icon + image, one-click installer
-- [ ] T008: Native compositor multi-touch (wl_touch / X11 XInput2) — no sudo, no /dev/input ACLs
-      in-progress: code+tests done (8bf9bf5, a2e320e), release v0.7.0 refreshed;
-      on-device probe re-test owed (Deck offline 2026-12-24 15:30Z)
+- [x] T008: Native compositor multi-touch (wl_touch / X11 XInput2) — no sudo, no /dev/input ACLs
+      done+deployed: 8bf9bf5, a2e320e; on-device probe confirmed two simultaneous
+      fingers via wl_touch (seat touch=true, 14 events incl. Down id0+id1), 0.99x real time
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP

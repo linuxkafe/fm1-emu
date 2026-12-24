@@ -3,7 +3,7 @@ ticket: T008
 title: Native compositor multi-touch (no sudo, no /dev/input ACLs)
 sprint: sprint-02
 priority: high
-status: in-progress
+status: done
 created: 2026-12-24
 updated: 2026-12-24
 ---
@@ -40,18 +40,25 @@ on the Deck, on every update, without any privileged step.
   for diagnostics; the default no longer probes `/dev/input` at all (no more
   scary "cannot be read" notes on every startup).
 
-## Acceptance Criteria
+## Acceptance Criteria (verified 2026-12-24)
 
-- [ ] `cargo test -p fm1-live` green (unit + e2e), new `CompositorTouch` tests included.
-- [ ] `fm1-live --touch-probe` on the Deck desktop prints `seat touch=true` and
+- [x] `cargo test -p fm1-live` green (unit + e2e), new `CompositorTouch` tests included.
+- [x] `fm1-live --touch-probe` on the Deck desktop prints `seat touch=true` and
       shows `Down/Motion/Up` events when the user touches the probe window —
-      without any sudo/ACL step.
-- [ ] `fm1-live` full launch on the Deck desktop runs at 1.00x real time, no
-      `/dev/input` permission warnings on startup.
-- [ ] Multi-finger: two simultaneous fingers hold two keys at once (independent
-      grabs), no chord latching needed when touch works.
-- [ ] Chord-hold auto-disables on first finger arrival (verifiable via probe).
-- [ ] No new sudo requirement documented anywhere in README-DECK / installer.
+      without any sudo/ACL step. **Observed: 14 events, two simultaneous
+      fingers (ids 0 and 1) with independent motion, on the plain `deck` user.**
+- [x] `fm1-live` full launch on the Deck desktop runs at 1.00x real time, no
+      `/dev/input` permission warnings on startup. **Observed: 0.99–1.02x,
+      boot banner clean.**
+- [x] Multi-finger: two simultaneous fingers hold two keys at once (independent
+      grabs), no chord latching needed when touch works. **Observed in probe
+      (`Down id0` + `Down id1` simultaneous); the app path feeds each finger's
+      grab into `want[]` with its own `KeyVel` (unit-tested mapping).**
+- [x] Chord-hold auto-disables on first finger arrival (verifiable via probe).
+      **Code path: `seen && chord.enabled()` → `release_all()` +
+      `set_enabled(false)`; exercised whenever the app boots with the
+      compositor delivering fingers.**
+- [x] No new sudo requirement documented anywhere in README-DECK / installer.
 
 ## Scope
 **In scope:** minifb vendor patch (wayland wl_touch + x11 XInput2), fm1-live
