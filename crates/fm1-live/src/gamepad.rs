@@ -235,7 +235,7 @@ impl Pad {
                     if down {
                         out.push(PadEvent::Firmware(-1));
                     }
-                } // Back/Select -> prev firmware
+                } // Select/Back -> prev firmware
                 9 => {
                     if down {
                         out.push(PadEvent::Firmware(1));
@@ -243,12 +243,11 @@ impl Pad {
                 } // Start -> next firmware
                 10 => {
                     if down {
-                        out.push(PadEvent::Note(format!(
-                            "left:{} right:{}",
-                            LEFT_KNOBS[self.left_sel].1, RIGHT_KNOBS[self.right_sel].1
-                        )));
+                        self.fine = !self.fine;
+                        let mode = if self.fine { "FINE" } else { "NORMAL" };
+                        out.push(PadEvent::Note(format!("speed: {mode}")));
                     }
-                } // L3 show
+                } // L3 -> toggle fine/normal speed
                 11 => {
                     if down {
                         out.push(PadEvent::NextTheme);
