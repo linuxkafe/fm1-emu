@@ -21,3 +21,8 @@ license = "MIT"
 [profile.release]
 opt-level = 3
 lto = true
+
+# Local minifb with native compositor multi-touch (Wayland wl_touch / X11 XInput2),
+# so the Deck touchscreen works without /dev/input permissions or sudo.
+[patch.crates-io]
+minifb = { path = "vendor/minifb" }

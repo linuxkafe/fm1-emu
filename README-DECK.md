@@ -11,9 +11,9 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
   - Right stick: Rotate selected right knob in real-time
   - D-pad: Extra knob nudge
 
-- **Touchscreen**: Multi-touch support with visual knob highlighting
-  - If raw multi-touch is unavailable (Deck not in `input` group), chord-hold mode activates
-  - Chord mode: glide across keys to accumulate a chord, lift to latching
+- **Touchscreen**: Native multi-touch via the compositor (Wayland `wl_touch` / X11 XInput2) — works without sudo or `input` group, survives OS updates
+  - Every finger has its own independent key/knob grab
+  - Chord-hold fallback activates automatically until compositor touch is detected (or force with `FM1_CHORD_HOLD=1`)
 
 - **Firmware menu**:
   - Open with Start (btn 9) or F5
@@ -53,14 +53,8 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 
 3. Add FM-1 to Steam (Steam → Library → Add a Non-Steam Game)
 
-4. Enable touch input (run once, then reboot):
-   ```bash
-   sudo ~/sdfm1/scripts/deck-touch-acl.sh
-   ```
-   Or manually:
-   ```bash
-   sudo usermod -aG input deck
-   ```
+No sudo, group membership, or ACLs are needed for touch. The app receives all fingers
+through the compositor's native touch protocol.
 
 ### Manual installation
 
@@ -104,9 +98,10 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 - Arrow keys: Knob turn (when window focused)
 
 ### Touchscreen
-- Tap keys to play
-- Drag across keys for glissando
-- Press and lift with 2+ keys to latch a chord (if `FM1_CHORD_HOLD` is enabled)
+- Multi-touch: each finger plays its own key or turns its own knob
+- Drag across keys for glissando / aftertouch
+- If compositor touch is unavailable, chord-hold latches 2+ key glides until the next press or `FM1_HOLD_MS`
+- Diagnostics: `fm1-live --touch-probe` (opens a small window and prints native touch events, no sudo)
 
 ## Environment Variables
 
@@ -116,8 +111,9 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 | `FM1_PAD_SPEED` | 4.0 | Knob clicks/sec at full deflection |
 | `FM1_PAD_FINE` | 1.2 | Fine speed multiplier |
 | `FM1_PAD_ABSOLUTE` | 0 | Stick X maps directly to selected knob rotation (-48..+48 clicks; center = neutral) |
-| `FM1_CHORD_HOLD` | auto | Chord hold mode (0=off, 1=on, auto=detect) |
+| `FM1_CHORD_HOLD` | auto | Chord hold mode (0=off, 1=on, auto=until native touch arrives) |
 | `FM1_HOLD_MS` | 1200 | Chord timeout in milliseconds |
+| `FM1_TOUCH` | unset | Native compositor touch by default; `off` disables, `evdev` or `/dev/input/eventN` forces raw evdev (may need sudo) |
 
 ## Building for Deck
 
@@ -131,11 +127,13 @@ cargo build --release -p fm1-live
 ## Troubleshooting
 
 ### Touch not working in Gaming Mode
-The Deck needs to be in the `input` group for raw multitouch. Run:
+By default touch comes from the compositor, with no special permissions. Check what arrives at the window:
 ```bash
-sudo usermod -aG input deck
+fm1-live --touch-probe
 ```
-Then reboot.
+If no events appear (e.g. a compositor that does not forward touch), raw evdev can be forced with
+`FM1_TOUCH=evdev` (or a specific `/dev/input/eventN`), which typically needs a one-time
+`sudo ~/sdfm1/scripts/deck-touch-acl.sh` or `sudo usermod -aG input deck` + re-login.
 
 ### No keyboard shortcuts working
 Make sure the window is focused. You may need to click in the window first.

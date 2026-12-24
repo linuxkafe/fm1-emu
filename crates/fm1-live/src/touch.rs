@@ -1,11 +1,15 @@
-//! The touchscreen, read straight from evdev, so that every finger counts.
+//! The touchscreen: native compositor multi-touch first (no privileges needed),
+//! with raw evdev as an optional legacy/explicit backend.
 //!
-//! minifb only ever has one pointer; a second finger is invisible to it. The Deck's FTS3528
-//! reports all contacts on its own node (`/dev/input/event*`, MT Type B: slots + tracking ids),
-//! and the compositor's rotation never reaches the mouse events minifb sees, so we read the
-//! device ourselves and map the axes. The node is `root:input 0660` — the one-time grant is
-//! `scripts/deck-touch-acl.sh` (or `sudo usermod -aG input $USER`).
+//! `CompositorTouch` turns the window's `minifb::TouchEvent`s (Wayland `wl_touch` /
+//! X11 XInput2) into per-finger contacts in window pixels. The compositor already
+//! applies display rotation and delivers every finger to our own window, so this
+//! works on SteamOS without sudo, group membership or ACLs surviving updates.
+//!
+//! `Touch` (raw evdev) is kept for `FM1_TOUCH=/dev/input/eventN` and diagnostics;
+//! its nodes are `root:input 0660`, requiring a one-time `scripts/deck-touch-acl.sh`.
 
+use minifb::TouchEvent;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,6 +22,45 @@ pub struct Contact {
     pub id: i32,
     pub x: f32,
     pub y: f32,
+}
+
+/// Per-finger contacts from the compositor's native touch protocol (Wayland
+/// `wl_touch`, X11 XInput2). Coordinates are window pixels — the compositor has
+/// already applied display rotation, and no `/dev/input` permission is needed.
+#[derive(Default)]
+pub struct CompositorTouch {
+    down: Vec<Contact>,
+    seen: bool,
+}
+
+impl CompositorTouch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed this frame's native touch events; returns the active contacts and
+    /// whether any native touch event has ever been delivered to our window.
+    pub fn poll<I: IntoIterator<Item = TouchEvent>>(
+        &mut self,
+        events: I,
+    ) -> (&[Contact], bool) {
+        for ev in events {
+            self.seen = true;
+            match ev {
+                TouchEvent::Down { id, x, y } | TouchEvent::Motion { id, x, y } => {
+                    if let Some(c) = self.down.iter_mut().find(|c| c.id == id) {
+                        c.x = x;
+                        c.y = y;
+                    } else {
+                        self.down.push(Contact { id, x, y });
+                    }
+                }
+                TouchEvent::Up { id } => self.down.retain(|c| c.id != id),
+                TouchEvent::Cancel => self.down.clear(),
+            }
+        }
+        (&self.down, self.seen)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -205,20 +248,28 @@ pub struct Touch {
 }
 
 impl Touch {
-    /// Open whatever direct-touch MT node is readable. `None` when there is none, or none the
-    /// process may read (the note then says what to do about it).
+    /// Open a raw evdev direct-touch MT node. Opt-in: by default the compositor's
+    /// native multi-touch is used instead (no permissions, survives OS updates).
+    /// `FM1_TOUCH=off` disables touch, `FM1_TOUCH=evdev` scans the nodes,
+    /// `FM1_TOUCH=/dev/input/eventN` opens that exact node.
     pub fn new() -> Option<Self> {
-        if std::env::var_os("FM1_TOUCH")
-            .map(|v| v == "off" || v.is_empty())
-            .unwrap_or(false)
-        {
-            return None;
+        let env = std::env::var_os("FM1_TOUCH");
+        match env.as_deref() {
+            Some(v) if v == "off" || v.is_empty() => return None,
+            None => return None, // default: compositor path
+            _ => {}
         }
         let mut note = String::new();
         let mut names: Vec<String> = Vec::new();
-        if let Some(p) = std::env::var_os("FM1_TOUCH") {
-            names.push(p.to_string_lossy().into_owned());
-        } else {
+        if let Some(p) = env {
+            let p = p.to_string_lossy().into_owned();
+            if p == "evdev" || p == "1" || p == "auto" {
+                // fall through to the scan below
+            } else {
+                names.push(p);
+            }
+        }
+        if names.is_empty() {
             // the direct-touch (properties bit 1) nodes that also do multitouch (abs bit 53)
             if let Ok(dir) = std::fs::read_dir("/sys/class/input") {
                 for e in dir.flatten() {
@@ -400,8 +451,51 @@ fn abs_cap(fd: i32) -> u128 {
 }
 
 /// A short, human-readable diagnostic: what was found, what it reports, and where touches land.
+/// By default exercises the compositor path (no sudo); `FM1_TOUCH=evdev` or a node path
+/// probes raw evdev instead.
 pub fn probe() {
+    use minifb::{Key, Window, WindowOptions};
     use std::time::{Duration, Instant};
+
+    let raw_requested = std::env::var_os("FM1_TOUCH").is_some();
+    if !raw_requested {
+        let mut win = match Window::new(
+            "FM-1 touch probe — touch the screen",
+            640,
+            400,
+            WindowOptions::default(),
+        ) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("touch probe: cannot open a window: {e}");
+                return;
+            }
+        };
+        eprintln!("touch probe: compositor multi-touch (no sudo needed); touch the window, Esc stops");
+        let mut quiet = Instant::now();
+        let mut events = 0usize;
+        while win.is_open() && !win.is_key_down(Key::Escape) {
+            win.update();
+            let evs = win.get_touch_events();
+            if !evs.is_empty() {
+                events += evs.len();
+                for e in evs {
+                    eprintln!("touch: {e:?}");
+                }
+                quiet = Instant::now();
+            } else if quiet.elapsed() > Duration::from_secs(3) {
+                quiet = Instant::now();
+                eprintln!("touch probe: waiting… (events so far: {events})");
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        if events == 0 {
+            eprintln!("touch: no compositor touch events reached this window");
+            eprintln!("  (try FM1_TOUCH=evdev for a raw /dev/input probe, which may need sudo)");
+        }
+        return;
+    }
+
     let screen = crate::fit::screen().unwrap_or((1280, 800));
     let mut t = match Touch::new() {
         Some(t) => t,
@@ -440,6 +534,26 @@ mod tests {
             c,
             v,
         }
+    }
+
+    #[test]
+    fn compositor_touch_tracks_each_finger_independently() {
+        let mut c = CompositorTouch::new();
+        let (contacts, seen) = c.poll([
+            TouchEvent::Down { id: 7, x: 100.0, y: 200.0 },
+            TouchEvent::Down { id: 9, x: 300.0, y: 400.0 },
+        ]);
+        assert!(seen);
+        assert_eq!(contacts.len(), 2);
+        let (contacts, _) = c.poll([TouchEvent::Motion { id: 7, x: 120.0, y: 210.0 }]);
+        assert_eq!(contacts, &[
+            Contact { id: 7, x: 120.0, y: 210.0 },
+            Contact { id: 9, x: 300.0, y: 400.0 },
+        ]);
+        let (contacts, _) = c.poll([TouchEvent::Up { id: 7 }]);
+        assert_eq!(contacts, &[Contact { id: 9, x: 300.0, y: 400.0 }]);
+        let (contacts, _) = c.poll([TouchEvent::Cancel]);
+        assert!(contacts.is_empty());
     }
 
     #[test]

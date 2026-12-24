@@ -2802,17 +2802,20 @@ fn main() {
     // firmware menu state
     let mut menu_open = false;
     let mut fw_menu: Option<fwm::FwMenu> = None;
-    // every finger, its own grab and drag, read straight from the device (minifb sees only one
-    // pointer). On the Deck the node needs the one-time grant (scripts/deck-touch-acl.sh).
+    // Every finger has its own grab and drag. The default source is the compositor's native
+    // multi-touch (Wayland wl_touch / X11 XInput2) — no /dev/input permissions or sudo, so an
+    // OS update never breaks it. Raw evdev is opt-in via FM1_TOUCH=evdev or a node path.
     #[cfg(target_os = "linux")]
     let mut touch = touch::Touch::new();
+    #[cfg(target_os = "linux")]
+    let mut comp_touch = touch::CompositorTouch::new();
     #[cfg(target_os = "linux")]
     {
         if let Some(t) = &touch {
             eprint!("{}", t.note());
         }
     }
-    // chord hold: single-pointer multi-key latching when raw multitouch unavailable
+    // chord hold: single-pointer multi-key latching until per-finger touch is available
     let chord_hold = std::env::var("FM1_CHORD_HOLD")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
@@ -2824,9 +2827,11 @@ fn main() {
     let chord_enabled = match chord_hold {
         0 => false,
         1 => true,
-        _ => touch.is_none(), // auto: on when raw multitouch is unavailable
+        _ => touch.is_none(), // auto: on until the compositor delivers real fingers
     };
     let mut chord = chord::Chord::new(chord_enabled);
+    #[cfg(target_os = "linux")]
+    let mut touch_quiet_until = Instant::now();
     #[cfg(target_os = "linux")]
     struct Finger {
         id: i32,
@@ -2993,15 +2998,38 @@ fn main() {
             }
         }
 
-        // ---- multitouch: each finger, straight from the device; its shadow on the X11 pointer
-        // is ignored below (it would double-trigger the same touch)
+        // ---- multitouch: one independent grab per finger, from the compositor by default
+        // (or raw evdev if explicitly requested). Its shadow on the pointer is ignored below
+        // so the same touch never double-triggers.
         #[cfg(target_os = "linux")]
-        let mut touch_live = false;
+        let (ww, wh) = win.get_size();
         #[cfg(target_os = "linux")]
-        if let Some(t) = touch.as_mut() {
-            let (ww, wh) = win.get_size();
-            let contacts = t.poll(ww as f32, wh as f32, 0.0, 0.0);
-            touch_live = !contacts.is_empty();
+        let contacts: Vec<touch::Contact> = if let Some(t) = touch.as_mut() {
+            t.poll(ww as f32, wh as f32, 0.0, 0.0)
+        } else {
+            let (c, seen) = comp_touch.poll(win.get_touch_events());
+            if seen && chord.enabled() {
+                // Real per-finger touch is here: the chord-hold fallback is no longer needed.
+                for k in chord.release_all() {
+                    let _ = tx.send(Action::Key {
+                        id: k as u8,
+                        down: false,
+                    });
+                }
+                chord.set_enabled(false);
+            }
+            c.to_vec()
+        };
+        #[cfg(target_os = "linux")]
+        let touch_live = !contacts.is_empty();
+        #[cfg(target_os = "linux")]
+        if touch_live {
+            touch_quiet_until = Instant::now() + Duration::from_millis(180);
+        }
+        #[cfg(target_os = "linux")]
+        let suppress_pointer = touch_live || Instant::now() < touch_quiet_until;
+        #[cfg(target_os = "linux")]
+        {
             fingers.retain(|f| contacts.iter().any(|c| c.id == f.id));
             for c in &contacts {
                 let (px, py) = fit.to_panel(c.x, c.y);
@@ -3069,16 +3097,16 @@ fn main() {
             }
         }
 
-        // ---- mouse / touchscreen (ignored while the raw fingers are live)
+        // ---- mouse / pointer (ignored while the compositor's fingers are live)
         #[cfg(target_os = "linux")]
-        let pos = match touch_live {
+        let pos = match suppress_pointer {
             true => None,
             false => mouse_pos(&win).map(|(x, y)| fit.to_panel(x, y)),
         };
         #[cfg(not(target_os = "linux"))]
         let pos = mouse_pos(&win).map(|(x, y)| fit.to_panel(x, y));
         #[cfg(target_os = "linux")]
-        let pressed = !touch_live && win.get_mouse_down(MouseButton::Left);
+        let pressed = !suppress_pointer && win.get_mouse_down(MouseButton::Left);
         #[cfg(not(target_os = "linux"))]
         let pressed = win.get_mouse_down(MouseButton::Left);
         if let Some((mx, my)) = pos {
@@ -3440,15 +3468,28 @@ fn main() {
         if let Some(Ctl::Key(id) | Ctl::Btn(id)) = grab {
             want[id as usize] = true;
         }
+        // Each compositor finger holds its own key independently.
+        #[cfg(target_os = "linux")]
+        for f in &fingers {
+            if let Some(Ctl::Key(id) | Ctl::Btn(id)) = f.grab {
+                want[id as usize] = true;
+            }
+        }
+        let mut key_vel = [100u8; 41];
+        if let Some(Ctl::Key(k)) = grab {
+            key_vel[k as usize] = mouse_vel;
+        }
+        #[cfg(target_os = "linux")]
+        for f in &fingers {
+            if let Some(Ctl::Key(k)) = f.grab {
+                key_vel[k as usize] = f.vel;
+            }
+        }
         for id in 0..41 {
             if want[id] != down[id] {
                 down[id] = want[id];
                 if want[id] && id >= 14 {
-                    // the mouse's key at its height, the computer keyboard's at 100
-                    let mouse = matches!(grab, Some(Ctl::Key(k)) if k as usize == id);
-                    let _ = tx.send(Action::KeyVel {
-                        vel: if mouse { mouse_vel } else { 100 },
-                    });
+                    let _ = tx.send(Action::KeyVel { vel: key_vel[id] });
                 }
                 let _ = tx.send(Action::Key {
                     id: id as u8,
