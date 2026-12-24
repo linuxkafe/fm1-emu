@@ -2,7 +2,7 @@
 project: sdfm1
 created: 2026-12-23
 current_sprint: sprint-02
-current_ticket: T008
+current_ticket: T010
 ---
 
 # sdfm1 Kanban
@@ -11,7 +11,9 @@ current_ticket: T008
 Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls (joysticks->rotary knobs, touchscreen), easy firmware switching, and automatic firmware updates.
 
 ## Backlog
-- [ ] T005: Package for Steam Deck (desktop entry, Steam non-Steam shortcut, install script)
+- [x] T005: Package for Steam Deck (desktop entry, Steam non-Steam shortcut, install script)
+      done: `scripts/deck-install.sh` creates `~/bin/fm1-live`, `start.sh`,
+      `fm1.desktop` in Steam Desktop Shortcuts, and downloads the x86_64 release
 - ~~T009: `zwp_tablet` fallback~~ — **CANCELLED**: T008 on-device probe confirmed
       KWin delivers FTS3528 via `wl_touch` (seat touch=true, two simultaneous
       fingers observed), so the tablet-only contingency of review F2 did not materialize.
@@ -21,6 +23,10 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
 - [x] T008: Native compositor multi-touch (wl_touch / X11 XInput2) — no sudo, no /dev/input ACLs
       done+deployed: 8bf9bf5, a2e320e; on-device probe confirmed two simultaneous
       fingers via wl_touch (seat touch=true, 14 events incl. Down id0+id1), 0.99x real time
+- [x] T010: Automatic app self-update (check release, download, swap, restart)
+      done: updater.rs (semver compare, ELF check, atomic rename + .prev backup),
+      --check-update/--update-now/--no-auto-update, background thread at startup;
+      release v0.7.0 asset updated
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP
