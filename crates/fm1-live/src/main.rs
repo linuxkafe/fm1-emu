@@ -50,6 +50,7 @@ mod exclusive;
 mod firmware;
 mod fit;
 mod fwm;
+mod updater;
 #[cfg(target_os = "linux")]
 mod gamepad;
 mod labels;
@@ -200,6 +201,10 @@ struct Opts {
     fw_sync: Option<Option<String>>,
     /// --touch-probe: print where raw touches land (a diagnostics for the touch mapping), then stop
     touch_probe: bool,
+    /// --check-update: report whether a newer release exists; exit 0=up-to-date, 2=update-available, 1=error
+    check_update: bool,
+    /// --update-now: download and install the latest release, then exit and restart
+    update_now: bool,
 }
 
 /// The firmware catalog: upstream entries plus hub-only firmwares (e.g. `infekt`).
@@ -273,6 +278,8 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         headless: false,
         fw_sync: None,
         touch_probe: false,
+        check_update: false,
+        update_now: false,
     };
     let mut i = 1;
     while i < a.len() {
@@ -298,6 +305,16 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         }
         if a[i] == "--touch-probe" {
             o.touch_probe = true;
+            i += 1;
+            continue;
+        }
+        if a[i] == "--check-update" {
+            o.check_update = true;
+            i += 1;
+            continue;
+        }
+        if a[i] == "--update-now" {
+            o.update_now = true;
             i += 1;
             continue;
         }
@@ -2351,6 +2368,49 @@ fn main() {
         }
         return;
     }
+    // Check/update flags: headless diagnostics or forced install
+    if o.check_update {
+        match updater::check() {
+            Ok(Some(tag)) => {
+                eprintln!("update available: {tag}");
+                std::process::exit(2);
+            }
+            Ok(None) => {
+                eprintln!("up to date");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("update check failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if o.update_now {
+        match updater::check() {
+            Ok(Some(tag)) => match updater::apply(
+                &updater::asset_url(&tag).unwrap_or_default(),
+                &updater::target(),
+            ) {
+                Ok(()) => {
+                    eprintln!("updated to {tag}");
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    restart(&args);
+                }
+                Err(e) => {
+                    eprintln!("update failed: {e}");
+                    std::process::exit(1);
+                }
+            },
+            Ok(None) => {
+                eprintln!("already up to date");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("update check failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // default: boot last firmware, else a sensible default (felucca). Explicit --fw/--fwsc/--bin wins.
     let mut boot_fw_id: Option<String> = None;
     let explicit_fw = o.fwsc.is_some() || std::env::args().any(|a| a == "--bin");
@@ -2843,7 +2903,49 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     let mut fingers: Vec<Finger> = Vec::new();
+    // Auto-update in background: check for a newer release and notify the main loop
+    let auto_update_enabled = !o.headless && std::env::var("FM1_AUTO_UPDATE").ok().as_deref() != Some("0");
+    let (update_tx, update_rx) = mpsc::channel();
+    if auto_update_enabled {
+        std::thread::spawn(move || {
+            match updater::check() {
+                Ok(Some(tag)) => {
+                    let _ = update_tx.send(Ok(Some(tag)));
+                }
+                Ok(None) => {
+                    let _ = update_tx.send(Ok(None));
+                }
+                Err(e) => {
+                    let _ = update_tx.send(Err(e));
+                }
+            }
+        });
+    }
+    let mut update_done = !auto_update_enabled;
     while win.is_open() && !win.is_key_down(Key::Escape) && next.is_none() {
+        // Auto-update notification
+        if !update_done {
+            if let Ok(res) = update_rx.try_recv() {
+                update_done = true;
+                match res {
+                    Ok(Some(tag)) => {
+                        eprintln!("update: {tag} available; applying…");
+                        if let Ok(url) = updater::asset_url(&tag) {
+                            match updater::apply(&url, &updater::target()) {
+                                Ok(()) => {
+                                    eprintln!("update: installed {tag}; restarting…");
+                                    let args: Vec<String> = std::env::args().skip(1).collect();
+                                    restart(&args);
+                                }
+                                Err(e) => eprintln!("update failed: {e}"),
+                            }
+                        }
+                    }
+                    Ok(None) => {} // up to date
+                    Err(e) => eprintln!("update check failed: {e}"),
+                }
+            }
+        }
         let turn = |i: usize, clicks: i32, enc_clicks: &mut [i32; 7], turning: &mut [u32; 8]| {
             enc_clicks[i] += clicks;
             turning[i] = 10;

@@ -124,6 +124,21 @@ The Steam Deck is x86_64 (AMD Zen 2), so build natively on the Deck (or target
 cargo build --release -p fm1-live
 ```
 
+## Auto-update
+
+The app checks for a new `fm1-emu` release at startup (non-blocking, once per
+launch). When a newer version exists:
+
+- In desktop mode: downloads the new binary, installs it atomically, and restarts into it.
+- Headless: skipped (protects CI/e2e from network side effects).
+
+Disable with `FM1_AUTO_UPDATE=0` or `--no-auto-update`. Rollback: the previous
+binary is kept at `<exe>.prev`; re-run the old binary to revert.
+
+Manual checks:
+- `fm1-live --check-update`: exit 0=up-to-date, 2=new version available, 1=error.
+- `fm1-live --update-now`: force download+install+restart.
+
 ## Troubleshooting
 
 ### Touch not working in Gaming Mode
