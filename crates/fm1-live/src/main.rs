@@ -202,9 +202,9 @@ struct Opts {
     touch_probe: bool,
 }
 
-/// The firmware catalog (local checkout or cached user data dir).
+/// The firmware catalog: upstream entries plus hub-only firmwares (e.g. `infekt`).
 fn catalog() -> Vec<(String, String, String, String)> {
-    firmware::catalog_entries()
+    firmware::all_catalog_entries()
         .into_iter()
         .map(|(id, name, ver, path, _url)| (id, name, ver, path))
         .collect()
@@ -330,21 +330,27 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
                 if want == "list" {
                     if cat.is_empty() {
                         let _ = firmware::refresh_catalog(true);
+                        let _ = firmware::hub_refresh(true);
                         cat = catalog();
                     }
+                    let upstream: Vec<String> = firmware::catalog_entries()
+                        .into_iter()
+                        .map(|(id, _, _, _, _)| id)
+                        .collect();
                     for (id, name, ver, path) in &cat {
                         let have = if std::path::Path::new(path).exists() {
                             ""
                         } else {
                             "  (missing: will download on select)"
                         };
-                        println!("{id:14} {name} {ver}{have}");
+                        let src = if upstream.contains(id) { "" } else { "  (hub)" };
+                        println!("{id:14} {name} {ver}{src}{have}");
                     }
                     std::process::exit(0);
                 }
                 if want == "add" {
-                    // add an external firmware from thehub.com
-                    let id = match a.get(i + 1) {
+                    // install a firmware from the Firmware Hub catalogue
+                    let id = match a.get(i + 2) {
                         Some(id) => id.clone(),
                         None => {
                             eprintln!("usage: --fw add <id>");
@@ -2742,6 +2748,8 @@ fn main() {
     let mut was_pressed = false;
     let mut mouse_vel = 0u8; // the key under the mouse: how hard (its height; lower = harder)
     let (mut last_y, mut drag_acc) = (0f32, 0f32);
+    let mut menu_track_y: Option<f32> = None;
+    let mut menu_track_acc = 0f32;
     let mut last_title = Instant::now();
     // the controller: its labels over the panel, MIDI learn, the keys' mode
     let mut labels = false;
@@ -3178,23 +3186,30 @@ fn main() {
         was_pressed = pressed;
 
         // ---- trackpad/right-mouse navigation in firmware menu
-        let mouse_on_menu = {
-            let (menx, menty, menw, menh) = panel::fw_menu_region();
-            pos.map_or(false, |(x, y)| {
-                let (x, y) = (x as usize, y as usize);
-                menu_open && x >= menx && x < menx + menw && y >= menty && y < menty + menh
-            })
-        };
+        // Use a dedicated coordinate/accumulator so hovering the menu never
+        // inherits stale drag coordinates from a previous knob/key touch.
+        let (menx, menty, menw, menh) = panel::fw_menu_region();
+        let mouse_on_menu = pos.map_or(false, |(x, y)| {
+            let (x, y) = (x as usize, y as usize);
+            menu_open && x >= menx && x < menx + menw && y >= menty && y < menty + menh
+        });
         if mouse_on_menu && !pressed && grab.is_none() {
-            // trackpad vertical movement = menu navigation
-            if let Some((mx, my)) = pos {
-                let step = (last_y - my) as i32 / 60; // ~60px per row
-                if step != 0 {
-                    if let Some(ref mut m) = fw_menu {
-                        m.move_sel(step, 12);
+            if let Some((_, my)) = pos {
+                if let Some(prev) = menu_track_y {
+                    menu_track_acc += prev - my;
+                    let step = (menu_track_acc / 42.0).trunc() as i32; // ~42px per row
+                    if step != 0 {
+                        menu_track_acc -= step as f32 * 42.0;
+                        if let Some(ref mut m) = fw_menu {
+                            m.move_sel(step, 12);
+                        }
                     }
                 }
+                menu_track_y = Some(my);
             }
+        } else {
+            menu_track_y = None;
+            menu_track_acc = 0.0;
         }
 
         // ---- MIDI learn: right-click a control, then move or press one of the controller's
@@ -3301,7 +3316,7 @@ fn main() {
                             .collect();
                         let local = firmware::local_firmwares();
                         let favs = firmware::load_favorites();
-                        let cur = Some(o.name.clone());
+                        let cur = boot_fw_id.clone();
                         fw_menu = Some(fwm::FwMenu::new(entries, &local, favs, cur));
                         menu_open = true;
                         chord.release_all();

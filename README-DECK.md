@@ -17,19 +17,21 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 
 - **Firmware menu**:
   - Open with Start (btn 9) or F5
-  - Navigate with D-pad/Up-Down, mouse wheel, or trackp**ad (vertical drag)**
-  - A/Enter: boot selected firmware
+  - Navigate with D-pad/Up-Down, mouse wheel, or right trackpad (vertical drag)
+  - A/Enter: boot selected firmware (downloads it on demand from upstream or the Firmware Hub)
   - X: toggle favorite (star)
   - Y/Delete: remove local firmware package
   - Back (btn 8): close menu (keeps previous firmware outside menu)
   - Favorites persist in `~/.local/share/fm1-emu/favorites.json`
+  - Lists both upstream firmwares and hub-only firmwares (marked `(hub)` in `--fw list`)
 
 - **R3 theme cycling**: Press R3 (btn 11) to cycle panel themes (works also in menu)
   - default, cool-gray, black, orange, black-green, purple, white-blue
   - Note: R3 no longer toggles fine/normal speed (speed is env-tunable via `FM1_PAD_FINE`)
 
-- **Add external firmware**: Use `--fw add <id>` to install firmware from thehub.com
-  - Example: `fm1-live --fw add infekted`
+- **Add external firmware**: Use `--fw add <id>` to install any firmware from the Firmware Hub catalogue
+  - Example: `fm1-live --fw add infekt` (alias `infekted` also works)
+  - Hub-only firmwares also appear in the firmware menu and can be booted directly
 
 - **One-click installer**: Run `scripts/deck-install.sh` to install
 
@@ -66,7 +68,7 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
    ```bash
    mkdir -p ~/bin
    wget -O ~/bin/fm1-live \
-     https://github.com/linuxkafe/fm1-emu/releases/latest/download/fm1-live-aarch64
+     https://github.com/linuxkafe/fm1-emu/releases/latest/download/fm1-live-x86_64
    chmod +x ~/bin/fm1-live
    ```
 
@@ -113,21 +115,17 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 | `FM1_PAD_DEAD` | 0.42 | Stick dead zone |
 | `FM1_PAD_SPEED` | 4.0 | Knob clicks/sec at full deflection |
 | `FM1_PAD_FINE` | 1.2 | Fine speed multiplier |
-| `FM1_PAD_ABSOLUTE` | 0 | Sticks map directly to knob position (0=off, 1=on) |
+| `FM1_PAD_ABSOLUTE` | 0 | Stick X maps directly to selected knob rotation (-48..+48 clicks; center = neutral) |
 | `FM1_CHORD_HOLD` | auto | Chord hold mode (0=off, 1=on, auto=detect) |
 | `FM1_HOLD_MS` | 1200 | Chord timeout in milliseconds |
 
 ## Building for Deck
 
+The Steam Deck is x86_64 (AMD Zen 2), so build natively on the Deck (or target
+`x86_64-unknown-linux-gnu`). No ARM cross-compile is needed:
+
 ```bash
-# Install cross-compile toolchain
-sudo apt install gcc-aarch64-linux-gnu musl-tools
-
-# Add Rust target
-rustup target add aarch64-unknown-linux-musl
-
-# Build
-cargo build --release --target aarch64-linux-musl
+cargo build --release -p fm1-live
 ```
 
 ## Troubleshooting

@@ -12,6 +12,8 @@ use std::time::Duration;
 
 const CATALOG_URL: &str =
     "https://raw.githubusercontent.com/joakimeriksson/fm1-emu/master/web/firmwares.json";
+const HUB_CATALOG_URL: &str = "https://thefirmwarehub.com/catalog.json";
+const HUB_BASE: &str = "https://thefirmwarehub.com/";
 const CATALOG_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub fn data_dir() -> PathBuf {
@@ -105,13 +107,190 @@ pub fn refresh_catalog_background() {
         if let Err(e) = refresh_catalog(false) {
             eprintln!("firmware catalog update skipped: {e}");
         }
+        if let Err(e) = hub_refresh(false) {
+            eprintln!("firmware hub catalog update skipped: {e}");
+        }
     });
+}
+
+fn hub_catalog_path() -> PathBuf {
+    data_dir().join("web/hub-catalog.json")
+}
+
+/// Refresh the Firmware Hub catalogue (contains every downloadable `.fwsc`,
+/// including hub-only firmwares such as `infekt` that are not in upstream's
+/// `web/firmwares.json`).
+pub fn hub_refresh(force: bool) -> io::Result<PathBuf> {
+    let path = hub_catalog_path();
+    if !force {
+        if let Some(a) = age(&path) {
+            if a < CATALOG_MAX_AGE {
+                return Ok(path);
+            }
+        }
+    }
+    eprintln!("firmware catalog: updating from {HUB_CATALOG_URL}");
+    download(HUB_CATALOG_URL, &path)?;
+    Ok(path)
+}
+
+/// Parse the `"firmwares": [ {...}, ... ]` array of the hub catalogue into
+/// (id, name, version, local_path, package_url). Brace-depth scanning keeps
+/// nested objects (e.g. `fmhub.data`) from being mistaken for firmware entries.
+pub fn parse_hub_catalog(text: &str) -> Vec<(String, String, String, String, String)> {
+    let Some(start) = text.find("\"firmwares\"") else {
+        return Vec::new();
+    };
+    let Some(bracket) = text[start..].find('[') else {
+        return Vec::new();
+    };
+    let bytes = text[start + bracket..].as_bytes();
+    let dir = firmware_dir();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut obj_start = None;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' => {
+                    if depth == 0 {
+                        obj_start = Some(i);
+                    }
+                    depth += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        if let Some(s) = obj_start.take() {
+                            let obj = std::str::from_utf8(&bytes[s..=i]).unwrap_or("");
+                            let Some(id) = field_top(obj, "id") else {
+                                continue;
+                            };
+                            let Some(pkg) = field_top(obj, "pkg") else {
+                                continue;
+                            };
+                            let name = field_top(obj, "name").unwrap_or_else(|| id.clone());
+                            let ver = field_top(obj, "version").unwrap_or_default();
+                            let url = format!("{HUB_BASE}{}", pkg.trim_start_matches('/'));
+                            let path = dir.join(format!("{id}.fwsc"));
+                            out.push((
+                                id,
+                                name,
+                                ver,
+                                path.to_string_lossy().into_owned(),
+                                url,
+                            ));
+                        }
+                    }
+                }
+                b']' if depth == 0 => break,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The cached hub catalogue (empty if it has not been downloaded yet).
+pub fn hub_entries() -> Vec<(String, String, String, String, String)> {
+    let Ok(text) = fs::read_to_string(hub_catalog_path()) else {
+        return Vec::new();
+    };
+    parse_hub_catalog(&text)
+}
+
+/// Upstream catalogue first; hub-only entries appended (ids already present
+/// keep their upstream package). This is what the on-screen firmware menu shows.
+pub fn all_catalog_entries() -> Vec<(String, String, String, String, String)> {
+    let mut all = catalog_entries();
+    let mut seen: std::collections::HashSet<String> =
+        all.iter().map(|e| e.0.clone()).collect();
+    for entry in hub_entries() {
+        if seen.insert(entry.0.clone()) {
+            all.push(entry);
+        }
+    }
+    all
 }
 
 fn field(obj: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\": \"");
     let at = obj.find(&needle)? + needle.len();
     Some(obj[at..at + obj[at..].find('"')?].to_string())
+}
+
+/// Read a string field from the top level of one JSON object (nested objects
+/// with the same key are ignored).
+fn field_top(obj: &str, key: &str) -> Option<String> {
+    let prefix = format!("\"{key}\":");
+    let bytes = obj.as_bytes();
+    let pb = prefix.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            if depth == 1 && bytes[i..].starts_with(pb) {
+                let mut j = i + pb.len();
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r') {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    j += 1;
+                    let mut val = Vec::new();
+                    while j < bytes.len() {
+                        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                            val.push(bytes[j + 1]);
+                            j += 2;
+                            continue;
+                        }
+                        if bytes[j] == b'"' {
+                            return String::from_utf8(val).ok();
+                        }
+                        val.push(bytes[j]);
+                        j += 1;
+                    }
+                }
+            }
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        match c {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn catalog_entries() -> Vec<(String, String, String, String, String)> {
@@ -147,10 +326,20 @@ pub fn ensure_firmware(id: &str) -> Result<(String, String), String> {
         let _ = refresh_catalog(true);
         cat = catalog_entries();
     }
-    let (id, name, ver, path, url) = cat.into_iter().find(|f| f.0 == id).ok_or_else(|| {
+    let found = cat.into_iter().find(|f| f.0 == id).or_else(|| {
+        // hub-only firmware (e.g. infekt): fetch/refresh the hub catalogue once
+        let mut hub = hub_entries();
+        if hub.is_empty() {
+            let _ = hub_refresh(true);
+            hub = hub_entries();
+        }
+        hub.into_iter().find(|f| f.0 == id)
+    });
+    let (id, name, ver, path, url) = found.ok_or_else(|| {
         format!(
-            "no firmware {id:?} in catalog ({})",
-            catalog_path().display()
+            "no firmware {id:?} in catalog ({}) or hub ({})",
+            catalog_path().display(),
+            hub_catalog_path().display()
         )
     })?;
     let p = PathBuf::from(&path);
@@ -317,21 +506,33 @@ pub fn save_favorites(favs: &[String]) {
     }
 }
 
-/// Add an external firmware from thehub.com by id (e.g., "infekted").
-/// Returns the path where it was saved.
+/// Install a firmware listed in the Firmware Hub catalogue by id (e.g. `infekt`).
+/// Also accepts the common alias `infekted` and case-insensitive matches.
+/// Returns (display name, local path).
 pub fn install_external(id: &str) -> Result<(String, String), String> {
-    let name = id.to_string(); // external firmwares get name = id
-    let ver = "external".to_string();
-    let url = format!("https://thefirmwarehub.com/fw/{id}/{id}.fwsc");
-    let path = firmware_dir().join(format!("{id}.fwsc"));
-    if path.exists() {
-        return Ok((id.to_string(), path.display().to_string()));
+    let mut hub = hub_entries();
+    if hub.is_empty() {
+        let _ = hub_refresh(true);
+        hub = hub_entries();
     }
-    eprintln!("firmware {id}: downloading from {url}");
-    download(&url, &path).map_err(|e| format!("{id}: {e}"))?;
-    eprintln!("firmware {id}: saved to {}", path.display());
-    let label = format!("{name} {ver}");
-    Ok((id.to_string(), path.display().to_string()))
+    let want = if id.eq_ignore_ascii_case("infekted") {
+        "infekt"
+    } else {
+        id
+    };
+    let (hid, name, ver, path, url) = hub
+        .into_iter()
+        .find(|(hid, _, _, _, _)| hid.eq_ignore_ascii_case(want))
+        .ok_or_else(|| format!("no firmware {id:?} in hub catalogue ({})", hub_catalog_path().display()))?;
+    let p = PathBuf::from(&path);
+    let label = format!("{name} {ver}").trim().to_string();
+    if p.exists() {
+        return Ok((label, path));
+    }
+    eprintln!("firmware {hid}: downloading from {url}");
+    download(&url, &p).map_err(|e| format!("{hid}: {e}"))?;
+    eprintln!("firmware {hid}: saved to {}", p.display());
+    Ok((label, path))
 }
 
 #[cfg(test)]
@@ -349,5 +550,35 @@ mod tests {
         assert!(load_favorites().is_empty());
         std::env::remove_var("FM1_DATA_DIR");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hub_catalog_parser_reads_packages_and_ignores_nested_objects() {
+        let json = r#"{
+ "license": {"license": "CC-BY-4.0"},
+ "firmwares": [
+  {
+   "id": "infekt",
+   "name": "InfeKt-FM1",
+   "version": "1.32.2",
+   "fmhub": {"data": {"name": "not this one", "pkg": "nope.fwsc"}},
+   "pkg": "fw/infekt-1.32.2.fwsc"
+  },
+  {
+   "id": "zp12",
+   "name": "zp12",
+   "version": "3.0",
+   "pkg": "fw/zp12-3.0.fwsc"
+  }
+ ],
+ "creators": [{"id": "someone"}]
+}"#;
+        let entries = parse_hub_catalog(json);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "infekt");
+        assert_eq!(entries[0].1, "InfeKt-FM1");
+        assert_eq!(entries[0].2, "1.32.2");
+        assert_eq!(entries[0].4, "https://thefirmwarehub.com/fw/infekt-1.32.2.fwsc");
+        assert_eq!(entries[1].0, "zp12");
     }
 }

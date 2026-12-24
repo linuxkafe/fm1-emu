@@ -33,11 +33,10 @@ pub struct Pad {
     dead: f32,
     speed: f32,
     fine_speed: f32,
-    /// FM1_PAD_ABSOLUTE=1: stick position maps directly to knob position (0.0=mid -> 1023)
+    /// FM1_PAD_ABSOLUTE=1: stick X maps directly to the selected knob's rotation
     absolute_mode: bool,
-    /// Absolute knob positions (0..1023) set by the sticks when absolute_mode
-    left_pot_abs: f32,
-    right_pot_abs: f32,
+    /// Last emitted absolute target (in encoder clicks) for each panel ENCS index
+    abs_target: [i32; 7],
 }
 
 /// The stick's dead zone (0..1) and knob-clicks-per-second at full deflection. Tunable without a
@@ -99,8 +98,7 @@ impl Pad {
             fine_speed: pad_tuning().2,
             // FM1_PAD_ABSOLUTE=1: stick position maps directly to knob position
             absolute_mode: std::env::var("FM1_PAD_ABSOLUTE").map(|v| v == "1").unwrap_or(false),
-            left_pot_abs: 512.0,  // start at center (mid = 512)
-            right_pot_abs: 512.0,
+            abs_target: [0; 7],
         })
     }
 
@@ -111,22 +109,6 @@ impl Pad {
     /// The panel index of the knob the right stick turns, to mark it on screen.
     pub fn selected_right_enc(&self) -> usize {
         RIGHT_KNOBS[self.right_sel].2
-    }
-    /// Absolute pot position (0..1023) for the selected left knob (in absolute mode)
-    pub fn left_pot_abs(&self) -> f32 {
-        if self.absolute_mode {
-            self.left_pot_abs
-        } else {
-            512.0 // neutral
-        }
-    }
-    /// Absolute pot position (0..1023) for the selected right knob (in absolute mode)
-    pub fn right_pot_abs(&self) -> f32 {
-        if self.absolute_mode {
-            self.right_pot_abs
-        } else {
-            512.0 // neutral
-        }
     }
 
     pub fn poll(&mut self, out: &mut Vec<PadEvent>) {
@@ -177,21 +159,21 @@ impl Pad {
     }
 
     fn emit_turn(&mut self, slot: usize, val: f32, enc: u8, rate: f32, out: &mut Vec<PadEvent>) {
-        // In absolute mode, stick position maps directly to pot position (0.0=mid -> 1023)
-        // val ranges from -1.0 to 1.0 (dead-zone removed)
+        // In absolute mode the stick's position maps directly to the selected knob's
+        // rotation: center = neutral, right = positive clicks, left = negative clicks.
+        // Emit the difference from the last target so the encoder accumulates smoothly.
         if self.absolute_mode {
-            // Map -1.0..1.0 -> 0..1023, with 0 (center) at 512
-            // but we use the stick position directly as pot value
-            let pot_val = ((val + 1.0) * 511.5).clamp(0.0, 1023.0) as u16;
-            if slot == 0 {
-                self.left_pot_abs = pot_val as f32;
+            let panel_idx = if slot == 0 {
+                self.selected_left_enc()
             } else {
-                self.right_pot_abs = pot_val as f32;
+                self.selected_right_enc()
+            };
+            let target = (val * 48.0).round() as i32;
+            let delta = target - self.abs_target[panel_idx];
+            if delta != 0 {
+                self.abs_target[panel_idx] = target;
+                out.push(PadEvent::Action(Action::Enc { enc, clicks: delta }));
             }
-            // Emit pot event for the selected knob
-            let pot = if slot == 0 { self.left_pot_abs } else { self.right_pot_abs };
-            let pot_ch = if slot == 0 { 4 } else { 5 }; // ADC channels for pots
-            out.push(PadEvent::Action(Action::Adc { ch: pot_ch, value: pot as u16 }));
             return;
         }
         self.acc[slot] += val * rate;
