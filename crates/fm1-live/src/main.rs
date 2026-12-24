@@ -2804,7 +2804,7 @@ fn main() {
         }
     }
     let mut fit = fit::Fit::new(W, H);
-    let base = panel::base(theme);
+    let mut base = panel::base(theme);
     let mut buf = vec![0u32; W * H];
     let mut drawn = panel::Drawn::default();
     let mut fb = Vec::new();
@@ -3656,7 +3656,8 @@ fn main() {
             };
             let tags = (labels && control.on).then(|| control.labels_shown());
             let rec = recorder.lock().unwrap().as_ref().map(|w| w.frames / 44_100);
-            if st.changed(&mut drawn, (tags, rec, sel_left, sel_right)) {
+            if st.changed(&mut drawn, (tags, rec, sel_left, sel_right, theme_idx)) {
+                base = panel::base(theme);
                 panel::draw(&mut buf, &base, &st, theme);
                 if tags.is_some() {
                     control.draw_labels(&mut buf);
