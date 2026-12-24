@@ -29,7 +29,7 @@ use wayland_client::{
         wl_display::WlDisplay,
         wl_keyboard::{self, KeymapFormat, WlKeyboard},
         wl_pointer::{self, WlPointer},
-        wl_seat::WlSeat,
+        wl_seat::{self, WlSeat},
         wl_shm::{Format, WlShm},
         wl_shm_pool::WlShmPool,
         wl_touch::{self, WlTouch},
@@ -169,6 +169,7 @@ struct DisplayInfo {
     cursor_surface: Main<WlSurface>,
     _display: Display,
     buf_pool: BufferPool,
+    touch_capable: bool,
 }
 
 impl DisplayInfo {
@@ -195,7 +196,21 @@ impl DisplayInfo {
             .instantiate_exact::<WlSeat>(5)
             .map_err(|e| Error::WindowCreate(format!("Failed to retrieve the WlSeat: {:?}", e)))?;
 
-        let input_devices = WaylandInput::new(&seat);
+        // Learn the seat's capabilities before requesting wl_touch: calling
+        // get_touch on a seat without touch capability is a protocol error.
+        let caps = Rc::new(RefCell::new(wl_seat::Capability::empty()));
+        let caps_clone = caps.clone();
+        seat.quick_assign(move |_, event, _| {
+            if let wl_seat::Event::Capabilities { capabilities } = event {
+                *caps_clone.borrow_mut() = capabilities;
+            }
+        });
+        event_queue
+            .sync_roundtrip(&mut (), |_, _, _| {})
+            .map_err(|e| Error::WindowCreate(format!("Roundtrip failed: {:?}", e)))?;
+        let touch_capable = caps.borrow().contains(wl_seat::Capability::Touch);
+
+        let input_devices = WaylandInput::new(&seat, touch_capable);
         let compositor = globals.instantiate_exact::<WlCompositor>(4).map_err(|e| {
             Error::WindowCreate(format!("Failed to retrieve the compositor: {:?}", e))
         })?;
@@ -309,6 +324,7 @@ impl DisplayInfo {
                 cursor,
                 cursor_surface,
                 buf_pool,
+                touch_capable,
             },
             input_devices,
         ))
@@ -400,12 +416,12 @@ struct WaylandInput {
     tc_events: mpsc::Receiver<wl_touch::Event>,
     _keyboard: Main<WlKeyboard>,
     pointer: Main<WlPointer>,
-    _touch: Main<WlTouch>,
+    _touch: Option<Main<WlTouch>>,
 }
 
 impl WaylandInput {
-    fn new(seat: &Main<WlSeat>) -> Self {
-        let (keyboard, pointer, touch) = (seat.get_keyboard(), seat.get_pointer(), seat.get_touch());
+    fn new(seat: &Main<WlSeat>, touch_capable: bool) -> Self {
+        let (keyboard, pointer) = (seat.get_keyboard(), seat.get_pointer());
         let (kb_sender, kb_receiver) = mpsc::sync_channel(1024);
 
         keyboard.quick_assign(move |_, event, _| {
@@ -419,9 +435,15 @@ impl WaylandInput {
         });
 
         let (tc_sender, tc_receiver) = mpsc::sync_channel(1024);
-        touch.quick_assign(move |_, event, _| {
-            let _ = tc_sender.send(event);
-        });
+        let touch = if touch_capable {
+            let t = seat.get_touch();
+            t.quick_assign(move |_, event, _| {
+                let _ = tc_sender.send(event);
+            });
+            Some(t)
+        } else {
+            None
+        };
 
         Self {
             kb_events: kb_receiver,
@@ -449,8 +471,12 @@ impl WaylandInput {
     }
 
     #[inline]
-    fn iter_touch_events(&self) -> mpsc::TryIter<wl_touch::Event> {
-        self.tc_events.try_iter()
+    fn iter_touch_events(&self) -> Option<mpsc::TryIter<wl_touch::Event>> {
+        if self._touch.is_some() {
+            Some(self.tc_events.try_iter())
+        } else {
+            None
+        }
     }
 }
 
@@ -783,12 +809,17 @@ impl Window {
             .unwrap();
     }
 
+    /// Whether the Wayland seat advertises touch capability.
+    pub fn has_touch(&self) -> bool {
+        self.display.touch_capable
+    }
+
     /// Drain compositor multi-touch events (window-relative coordinates).
     /// Needs no access to `/dev/input`, so it works without sudo or group changes.
     pub fn get_touch_events(&mut self) -> Vec<TouchEvent> {
         self.try_dispatch_events();
         let mut out = Vec::new();
-        for event in self.input.iter_touch_events() {
+        for event in self.input.iter_touch_events().into_iter().flatten() {
             use wayland_client::protocol::wl_touch::Event;
             match event {
                 Event::Down { id, x, y, .. } => {

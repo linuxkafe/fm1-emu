@@ -459,11 +459,16 @@ pub fn probe() {
 
     let raw_requested = std::env::var_os("FM1_TOUCH").is_some();
     if !raw_requested {
+        const BW: usize = 960;
+        const BH: usize = 540;
         let mut win = match Window::new(
             "FM-1 touch probe — touch the screen",
-            640,
-            400,
-            WindowOptions::default(),
+            BW,
+            BH,
+            WindowOptions {
+                scale_mode: minifb::ScaleMode::Stretch,
+                ..WindowOptions::default()
+            },
         ) {
             Ok(w) => w,
             Err(e) => {
@@ -471,15 +476,31 @@ pub fn probe() {
                 return;
             }
         };
-        eprintln!("touch probe: compositor multi-touch (no sudo needed); touch the window, Esc stops");
+        eprintln!(
+            "touch probe: compositor native multi-touch (no sudo needed), seat touch={}; touch the window, Esc stops",
+            win.has_touch()
+        );
+        let mut buf = vec![0x00203040u32; BW * BH];
+        let mut dots: Vec<(f32, f32, f32)> = Vec::new();
         let mut quiet = Instant::now();
         let mut events = 0usize;
         while win.is_open() && !win.is_key_down(Key::Escape) {
-            win.update();
             let evs = win.get_touch_events();
             if !evs.is_empty() {
                 events += evs.len();
                 for e in evs {
+                    match e {
+                        TouchEvent::Down { id, x, y } | TouchEvent::Motion { id, x, y } => {
+                            if let Some(d) = dots.iter_mut().find(|d| d.0 == id as f32) {
+                                d.1 = x;
+                                d.2 = y;
+                            } else {
+                                dots.push((id as f32, x, y));
+                            }
+                        }
+                        TouchEvent::Up { id } => dots.retain(|d| d.0 != id as f32),
+                        TouchEvent::Cancel => dots.clear(),
+                    }
                     eprintln!("touch: {e:?}");
                 }
                 quiet = Instant::now();
@@ -487,6 +508,21 @@ pub fn probe() {
                 quiet = Instant::now();
                 eprintln!("touch probe: waiting… (events so far: {events})");
             }
+            buf.fill(0x00203040);
+            let (ww, wh) = win.get_size();
+            for &(_, x, y) in &dots {
+                let cx = (x * BW as f32 / ww.max(1) as f32) as usize;
+                let cy = (y * BH as f32 / wh.max(1) as f32) as usize;
+                for dy in 0..20usize {
+                    for dx in 0..20usize {
+                        let (px, py) = (cx.saturating_add(dx), cy.saturating_add(dy));
+                        if px < BW && py < BH {
+                            buf[py * BW + px] = 0x000040ff;
+                        }
+                    }
+                }
+            }
+            let _ = win.update_with_buffer(&buf, BW, BH);
             std::thread::sleep(Duration::from_millis(16));
         }
         if events == 0 {

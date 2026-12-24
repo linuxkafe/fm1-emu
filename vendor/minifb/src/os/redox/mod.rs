@@ -157,6 +157,10 @@ impl Window {
     }
 
     #[inline]
+    pub fn has_touch(&self) -> bool {
+        false
+    }
+
     pub fn get_touch_events(&mut self) -> Vec<crate::TouchEvent> {
         Vec::new()
     }

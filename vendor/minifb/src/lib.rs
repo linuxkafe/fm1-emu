@@ -669,6 +669,12 @@ impl Window {
         self.0.get_mouse_pos(mode)
     }
 
+    /// Whether the compositor advertises native multi-touch support.
+    #[inline]
+    pub fn has_touch(&self) -> bool {
+        self.0.has_touch()
+    }
+
     /// Drain native multi-touch events since the last call (empty on backends
     /// without compositor touch support). Requires no special device permissions.
     #[inline]

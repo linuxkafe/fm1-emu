@@ -591,6 +591,11 @@ impl Window {
         Ok(())
     }
 
+    /// XInput2 is queried on the first `get_touch_events()` call.
+    pub fn has_touch(&self) -> bool {
+        true
+    }
+
     /// Drain XInput2 multi-touch events on this window (no device permissions needed).
     pub fn get_touch_events(&mut self) -> Vec<crate::TouchEvent> {
         if self.xi_touch.is_none() {

@@ -67,6 +67,15 @@ impl Window {
         Ok(window)
     }
 
+    pub fn has_touch(&self) -> bool {
+        match self {
+            #[cfg(feature = "x11")]
+            Window::X11(w) => w.has_touch(),
+            #[cfg(feature = "wayland")]
+            Window::Wayland(w) => w.has_touch(),
+        }
+    }
+
     pub fn get_touch_events(&mut self) -> Vec<TouchEvent> {
         match self {
             #[cfg(feature = "x11")]
