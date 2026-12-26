@@ -2,7 +2,7 @@
 project: sdfm1
 created: 2026-12-23
 current_sprint: sprint-02
-current_ticket: T011
+current_ticket: T012
 ---
 
 # sdfm1 Kanban
@@ -27,10 +27,13 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
       done: updater.rs (semver compare, ELF check, atomic rename + .prev backup),
       --check-update/--update-now/--no-auto-update, background thread at startup;
       e2e local-HTTP test added in T011; release v0.7.0 asset updated
-- [ ] T011: AES audit of pending Deck items — code+tests+docs done; **Deck install + R3 check BLOCKED**
-      (ssh deck@steamdeck: No route to host). Fixes: Start opens firmware menu,
-      A/B/X/Y ids aligned, installed firmware version sidecar auto-update,
+- [x] T011: AES audit of pending Deck items — deployed on Deck 2026-12-26. Fixes: Start opens
+      firmware menu, A/B/X/Y ids aligned, installed firmware version sidecar auto-update,
       --update-now forced re-pull without loop, --pad-probe for R3 diagnosis.; L3 toggles fine/normal speed for knobs
+- [x] T012: Deck xpad 11-button layout — root cause of R3/Start failures found on device
+      (`jstest`/`evtest`: Select 6, Start 7, Mode 8, L3 9, R3 10; triggers axes 2/5).
+      Layout autodetect + pure button_at mapping + 3 unit tests; deployed, log confirms
+      `Xpad layout`, window title shows `Anemoïa 2.4`. Physical R3/Start press pending user.
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP

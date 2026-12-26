@@ -24,7 +24,8 @@ Preceding reports:
 - [x] `--pad-probe` exists to report raw `/dev/input/js*` button numbers (R3 diagnosis under Steam Input).
 - [x] Hermetic local-HTTP e2e tests for self-update (check, apply, `.prev` backup, forced re-pull) and unit test for firmware version sidecar.
 - [x] README-DECK updated for gamepad controls, L3 speed toggle, `--pad-probe` and firmware auto-update.
-- [ ] On-device install + R3 button-number confirmation (BLOCKED: Deck unreachable, `No route to host`).
+- [x] On-device install (2026-12-26, deck@steamdeck: `--version` = `3cb8a421e-dirty`, `--check-update` up to date).
+- [x] R3 button-number root cause established on device via `jstest`/`evtest`: Deck pad has 11 buttons (R3=10, L3=9, Start=7, Select=6); fixed in T012.
 
 ## Scope
 **In scope:** code paths listed above, docs, AES records, release asset.

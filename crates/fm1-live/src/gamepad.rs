@@ -111,7 +111,10 @@ impl Pad {
             eprintln!("pad-probe: no /dev/input/js0 or js1 found");
             return;
         };
-        eprintln!("pad-probe: press buttons for {secs}s (R3, L3, Start, Back)…");
+        eprintln!(
+            "pad-probe: {:?} layout ({} buttons, {:?}); press R3, L3, Start, Back for {secs}s…",
+            js.layout, js.nbuttons, js.name
+        );
         let until = Instant::now() + std::time::Duration::from_secs(secs);
         while Instant::now() < until {
             for e in js.drain() {
@@ -136,10 +139,11 @@ impl Pad {
     }
 
     pub fn poll(&mut self, out: &mut Vec<PadEvent>) {
-        let (events, axes, rate) = {
+        let (events, axes, rate, layout) = {
             let Some(js) = self.inner.as_mut() else {
                 return;
             };
+            let layout = js.layout;
             let events = js.drain();
             let now = Instant::now();
             let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
@@ -155,10 +159,10 @@ impl Pad {
                                                 // triggers as axes (common): 2=L2,5=R2 range -1..1
             let l2a = ((js.axis(2) + 1.0) * 0.5).clamp(0.0, 1.0);
             let r2a = ((js.axis(5) + 1.0) * 0.5).clamp(0.0, 1.0);
-            (events, [lx, rx, l2a, r2a], speed * dt)
+            (events, [lx, rx, l2a, r2a], speed * dt, layout)
         };
         for e in events {
-            self.on_linux_event(e, out);
+            self.on_linux_event(e, layout, out);
         }
         let [lx, rx, l2a, r2a] = axes;
 
@@ -226,58 +230,58 @@ impl Pad {
         )));
     }
 
-    fn on_linux_event(&mut self, e: JsEvent, out: &mut Vec<PadEvent>) {
+    fn on_linux_event(&mut self, e: JsEvent, layout: Layout, out: &mut Vec<PadEvent>) {
         let key = |id: u8, down: bool| PadEvent::Action(Action::Key { id, down });
         if e.is_button() {
             let down = e.value != 0;
-            match e.number {
-                0 => out.push(key(12, down)), // A -> PLAY
-                1 => out.push(key(13, down)), // B -> REC
-                2 => out.push(key(9, down)),  // X -> SAVE
-                3 => out.push(key(8, down)),  // Y -> HOME
-                4 => {
+            match button_at(layout, e.number) {
+                PadButton::A => out.push(key(12, down)),  // PLAY (or boot in menu)
+                PadButton::B => out.push(key(13, down)),  // REC (or close menu)
+                PadButton::X => out.push(key(9, down)),   // SAVE (or favorite in menu)
+                PadButton::Y => out.push(key(8, down)),   // HOME (or remove in menu)
+                PadButton::Lb => {
                     if down {
                         self.cycle_left(-1, out);
                     }
-                } // LB -> prev left knob
-                5 => {
+                }
+                PadButton::Rb => {
                     if down {
                         self.cycle_left(1, out);
                     }
-                } // RB -> next left knob
-                6 => {
+                }
+                PadButton::L2 => {
                     if down {
                         self.cycle_right(-1, out);
                     }
-                } // L2 button fallback
-                7 => {
+                } // button fallback (triggers are usually axes 2/5)
+                PadButton::R2 => {
                     if down {
                         self.cycle_right(1, out);
                     }
-                } // R2 button fallback
-                8 => {
+                }
+                PadButton::Select => {
                     if down {
                         out.push(PadEvent::Firmware(-1));
                     }
-                } // Select/Back -> prev firmware
-                9 => {
+                } // prev firmware / close menu
+                PadButton::Start => {
                     if down {
                         out.push(PadEvent::Menu);
                     }
-                } // Start -> toggle firmware menu
-                10 => {
+                } // toggle firmware menu
+                PadButton::L3 => {
                     if down {
                         self.fine = !self.fine;
                         let mode = if self.fine { "FINE" } else { "NORMAL" };
                         out.push(PadEvent::Note(format!("speed: {mode}")));
                     }
-                } // L3 -> toggle fine/normal speed
-                11 => {
+                }
+                PadButton::R3 => {
                     if down {
                         out.push(PadEvent::NextTheme);
                     }
-                } // R3 -> cycle panel theme
-                _ => {}
+                } // cycle panel theme
+                PadButton::Ignore => {}
             }
         } else if e.is_axis() {
             // D-pad hat: nudge selected knob
@@ -302,7 +306,7 @@ impl Pad {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct JsEvent {
     value: i16,
     etype: u8,
@@ -317,22 +321,131 @@ impl JsEvent {
     }
 }
 
+/// Linux `/dev/input/js*` button numbering differs between two common layouts:
+/// - `Sdl`: Steam Input / SDL / generic 12-button gamepad — triggers on buttons 6/7,
+///   Select 8, Start 9, L3 10, R3 11.
+/// - `Xpad`: the Deck's built-in inputplumber "Microsoft X-Box 360 pad" (11 buttons,
+///   triggers on axes 2/5) — Select 6, Start 7, Mode 8, L3 9, R3 10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    Sdl,
+    Xpad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PadButton {
+    A,
+    B,
+    X,
+    Y,
+    Lb,
+    Rb,
+    L2,
+    R2,
+    Select,
+    Start,
+    L3,
+    R3,
+    Ignore,
+}
+
+fn button_at(layout: Layout, n: u8) -> PadButton {
+    match layout {
+        Layout::Sdl => match n {
+            0 => PadButton::A,
+            1 => PadButton::B,
+            2 => PadButton::X,
+            3 => PadButton::Y,
+            4 => PadButton::Lb,
+            5 => PadButton::Rb,
+            6 => PadButton::L2,
+            7 => PadButton::R2,
+            8 => PadButton::Select,
+            9 => PadButton::Start,
+            10 => PadButton::L3,
+            11 => PadButton::R3,
+            _ => PadButton::Ignore,
+        },
+        Layout::Xpad => match n {
+            0 => PadButton::A,
+            1 => PadButton::B,
+            2 => PadButton::X,
+            3 => PadButton::Y,
+            4 => PadButton::Lb,
+            5 => PadButton::Rb,
+            6 => PadButton::Select,
+            7 => PadButton::Start,
+            8 => PadButton::Ignore, // Mode / Guide
+            9 => PadButton::L3,
+            10 => PadButton::R3,
+            _ => PadButton::Ignore,
+        },
+    }
+}
+
+const JSIOCGBUTTONS: usize = 0x8001_6a12; // _IOR('j', 0x12, u8)
+const JSIOCGNAME: usize = 0x8000_6a13 | (128 << 16); // _IOC(_IOC_READ, 'j', 0x13, 128)
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn ioctl(fd: i32, request: usize, ...) -> i32;
+}
+
+fn detect_layout(fd: i32, path: &str) -> (Layout, u8, String) {
+    let mut nbuttons: u8 = 12;
+    let buttons_ok = unsafe { ioctl(fd, JSIOCGBUTTONS, &mut nbuttons as *mut u8) } == 0;
+    let mut name_buf = [0u8; 128];
+    let name_ok = unsafe { ioctl(fd, JSIOCGNAME, name_buf.as_mut_ptr()) } == 0;
+    let end = name_buf.iter().position(|&b| b == 0).unwrap_or(name_buf.len());
+    let name = if name_ok && end > 0 {
+        String::from_utf8_lossy(&name_buf[..end]).into_owned()
+    } else {
+        // uinput js devices may not implement JSIOCGNAME; sysfs always has it.
+        let p = std::path::Path::new(path).file_name().unwrap_or_default();
+        std::fs::read_to_string(format!("/sys/class/input/{}/device/name", p.display()))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let lower = name.to_ascii_lowercase();
+    // The Deck's inputplumber virtual pad has exactly 11 buttons (no L2/R2 buttons;
+    // triggers are axes 2/5), Select=6, Start=7, Mode=8, L3=9, R3=10.
+    let xpad = (buttons_ok && nbuttons == 11)
+        || lower.contains("x-box 360")
+        || lower.contains("xbox 360");
+    (
+        if xpad { Layout::Xpad } else { Layout::Sdl },
+        if buttons_ok { nbuttons } else { 0 },
+        name,
+    )
+}
+
 struct LinuxJs {
     file: std::fs::File,
     axes: Vec<i16>,
+    layout: Layout,
+    nbuttons: u8,
+    name: String,
 }
 impl LinuxJs {
     fn open_any() -> Option<Self> {
+        use std::os::fd::AsRawFd;
         for path in ["/dev/input/js0", "/dev/input/js1"] {
             let f = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc_o_nonblock())
                 .open(path);
             if let Ok(file) = f {
-                eprintln!("gamepad: opened {path}");
+                let (layout, nbuttons, name) = detect_layout(file.as_raw_fd(), path);
+                eprintln!(
+                    "gamepad: opened {path} ({nbuttons} buttons, {layout:?} layout, {name:?})"
+                );
                 return Some(Self {
                     file,
                     axes: vec![0; 16],
+                    layout,
+                    nbuttons,
+                    name,
                 });
             }
         }
@@ -380,4 +493,68 @@ impl LinuxJs {
 fn libc_o_nonblock() -> i32 {
     // O_NONBLOCK is 00004000 on Linux.
     0o4000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdl_layout_maps_standard_12_button_gamepad() {
+        assert_eq!(button_at(Layout::Sdl, 6), PadButton::L2);
+        assert_eq!(button_at(Layout::Sdl, 7), PadButton::R2);
+        assert_eq!(button_at(Layout::Sdl, 8), PadButton::Select);
+        assert_eq!(button_at(Layout::Sdl, 9), PadButton::Start);
+        assert_eq!(button_at(Layout::Sdl, 10), PadButton::L3);
+        assert_eq!(button_at(Layout::Sdl, 11), PadButton::R3);
+    }
+
+    #[test]
+    fn deck_xpad_layout_maps_start_7_l3_9_r3_10() {
+        assert_eq!(button_at(Layout::Xpad, 0), PadButton::A);
+        assert_eq!(button_at(Layout::Xpad, 4), PadButton::Lb);
+        assert_eq!(button_at(Layout::Xpad, 5), PadButton::Rb);
+        assert_eq!(button_at(Layout::Xpad, 6), PadButton::Select);
+        assert_eq!(button_at(Layout::Xpad, 7), PadButton::Start);
+        assert_eq!(button_at(Layout::Xpad, 8), PadButton::Ignore);
+        assert_eq!(button_at(Layout::Xpad, 9), PadButton::L3);
+        assert_eq!(button_at(Layout::Xpad, 10), PadButton::R3);
+        assert_eq!(button_at(Layout::Xpad, 11), PadButton::Ignore);
+    }
+
+    #[test]
+    fn xpad_buttons_emit_menu_fine_and_theme_events() {
+        let mut pad = Pad {
+            inner: None,
+            last: Instant::now(),
+            fine: false,
+            acc: [0.0; 2],
+            left_sel: 0,
+            right_sel: 0,
+            prev_l2: false,
+            prev_r2: false,
+            dead: 0.42,
+            speed: 4.0,
+            fine_speed: 1.2,
+            absolute_mode: false,
+            abs_target: [0; 7],
+        };
+        let press = |n| JsEvent {
+            value: 1,
+            etype: 0x01,
+            number: n,
+        };
+        let mut out = Vec::new();
+        pad.on_linux_event(press(7), Layout::Xpad, &mut out);
+        assert!(matches!(out.as_slice(), [PadEvent::Menu]));
+        out.clear();
+        pad.on_linux_event(press(9), Layout::Xpad, &mut out);
+        assert!(pad.fine, "L3 on Deck (btn 9) toggles fine mode");
+        out.clear();
+        pad.on_linux_event(press(10), Layout::Xpad, &mut out);
+        assert!(matches!(out.as_slice(), [PadEvent::NextTheme]));
+        out.clear();
+        pad.on_linux_event(press(6), Layout::Xpad, &mut out);
+        assert!(matches!(out.as_slice(), [PadEvent::Firmware(-1)]));
+    }
 }

@@ -2855,7 +2855,7 @@ fn main() {
         *note_at = Instant::now();
     }
     notify(
-        "Start opens firmware menu, D-pad navigates, A/Enter runs, X toggles favorite, Back = prev FW, F3 records WAV, Esc quits".into(),
+        "Start opens/closes firmware menu, D-pad navigates, A boots, X favorite, Y remove, B/Back closes; L3 speed, R3 theme, F3 WAV, Esc quits".into(),
         &mut note,
         &mut note_at,
     );

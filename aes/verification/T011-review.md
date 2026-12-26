@@ -10,4 +10,4 @@
 
 **Regressions:** `menu_open` normal-mode branch still has `PadEvent::Firmware` for Back quick-switch and `NextTheme`; keyboard F5/Enter/Delete unchanged.
 
-**Evidence:** 81 unit + 4 remote e2e + 2 new local-HTTP e2e green. On-device verification remains open (Deck offline): verdict **APPROVED WITH CONDITION** — do not close the Deck-install item until `scp` + `--pad-probe` + R3 visual check succeed.
+**Evidence:** 81 unit + 4 remote e2e + 2 new local-HTTP e2e green. Deck install confirmed on 2026-12-26; `jstest`/`evtest` showed the 11-button xpad layout (R3=10, Start=7), so the button-number mapping itself was corrected in T012. Verdict: **APPROVED WITH CONDITION** — final physical R3/Start press pending operator confirmation.

@@ -152,9 +152,11 @@ sidecar are left alone on the first upgrade.
 ## Troubleshooting
 
 ### A gamepad button does nothing (e.g. R3 does not change theme)
-Steam Input can remap buttons on the Deck. Run `fm1-live --pad-probe`, press R3, L3,
-Start and Back, and report the printed `button N` numbers. Button 11 is expected for
-R3 and 10 for L3.
+The Deck's built-in controls appear as a virtual "Microsoft X-Box 360 pad" with 11 buttons
+(Select=6, Start=7, L3=9, R3=10; L2/R2 are axes 2/5). `fm1-live` detects this layout and
+also supports standard 12-button Steam Input pads (Select=8, Start=9, L3=10, R3=11).
+Run `fm1-live --pad-probe` and press R3, L3, Start and Back to see the detected layout and raw
+`button N` events.
 
 ### Touch not working in Gaming Mode
 By default touch comes from the compositor, with no special permissions. Check what arrives at the window:

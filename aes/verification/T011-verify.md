@@ -13,4 +13,9 @@ Command: `FM1_GIT=T011-audit-20261226 FM1_GIT_DATE=... cargo test -p fm1-live`
 `./target/release/fm1-live --check-update`: `up to date` (exit 0).
 `./target/release/fm1-live --pad-probe`: prints `no /dev/input/js0 or js1 found` on host (expected).
 
-**Not verified:** on-device Deck install, R3 button number, and on-screen theme switch — Deck unreachable (`ssh deck@steamdeck`: `No route to host`). Report as BLOCKED, not PASS.
+## Deck follow-up (2026-12-26, after Deck became reachable)
+- `scp` of T011 binary to `deck@steamdeck:~/bin/fm1-live`, `--version` = `T011-audit-20261226`, `--check-update` = `up to date` (exit 0).
+- On-device `jstest`/`evtest` showed the Deck pad has 11 buttons (R3=10, L3=9, Start=7, Select=6), not the assumed 12-button SDL layout → root cause of R3/menu failures, fixed in T012.
+- On-device title checked with `xdotool`: `FM-1 · Anemoïa 2.4 — ...`; `state.json` = `anemoa` (last-used firmware persists).
+
+**Still pending user physical press:** R3 theme cycle and Start menu on hardware; mapping proven by device button-number evidence + unit tests.
