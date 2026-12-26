@@ -1,6 +1,7 @@
 # T013 — Enlarged, searchable firmware menu + button LED anti-flicker
 
-Status: open → (build) → in review
+Status: deployed on Deck 2026-12-26 (0445fad82, release v0.7.1) — awaiting user
+confirmation of the two perceptual outcomes (LED anti-flicker, on-screen search)
 Reporter: user (2026-12-26): "o menu de firmware deve ficar maior e o texto mais
 legível, deve ser possível também pesquisar. as luzes dos botões parecem
 cintilar em demasia será do refresh?"

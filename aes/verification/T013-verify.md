@@ -15,8 +15,18 @@ window catches a varying number of pulses frame to frame (SoC test observes frac
 perceived flicker. Confirmed GUI-side sampling effect, not a hardware bug; fix is display-layer only
 (`panel::smooth_leds`, EMA ~150 ms, `LED_JUMP = 0.05` threshold for instant on/off follow). `fm1-soc` untouched.
 
-## Deck gates (2026-12-26, deck@steamdeck)
-- (filled after deploy: `--version` 0.7.1, SHA, `--check-update`, desktop launch, log line, `state.json`)
+## Deck gates (2026-12-26 15:52 GMT, deck@steamdeck)
+- Release published: `v0.7.1` on `linuxkafe/fm1-emu` (asset `fm1-live-x86_64`); built from clean commit `0445fad82`.
+- `scp target/release/fm1-live deck@steamdeck:~/bin/fm1-live`; SHA-256 `0dfaa14fdeeba123af9f7530047faf28ee5b67b4e0804b3ea4d042a5ee784e28` matches the release asset and local build.
+- `~/bin/fm1-live --version`: `fm1-live 0.7.1 (0445fad82, 2026-12-26T15:48:24+00:00)`; `--check-update`: `up to date` (exit 0).
+- Desktop launch via `~/bin/start.sh` (PID 6247, `DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000`): clean run,
+  window on X display `:1` (Big Picture internal screen): title `FM-1 · Acoustic Guitar 1.0 — 1.02x real time |
+  240 MHz | audio 52 ms queued (target 50), 0 underruns`; log `gamepad: opened /dev/input/js0 (11 buttons,
+  Xpad layout, "Microsoft X-Box 360 pad 0")`; `state.json` = `acousticguitar` (user's last-used firmware;
+  last-firmware boot path intact after the UI work).
+- Note: since T012 the user switched their last-used firmware from `anemoa` to `acousticguitar` — expected state
+  change, not a regression.
 
 **Not verified yet:** on-hardware LED flicker perception and live search via the on-screen touch keyboard —
-operator confirmation pending. Verdict: **PASS (host gates)**; Deck deploy + user confirmation pending.
+operator confirmation pending. Verdict: **PASS (code + gates + deploy)**; user confirmation of the two
+perceptual outcomes pending.

@@ -40,8 +40,10 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
       star-column tap to favorite, X/Y yield to typing; LED flicker root-caused to
       `LED_SEEN_S=0.04` fraction wobble amplified by `bright()` sqrt, fixed GUI-side with
       a ~150 ms EMA (`panel::smooth_leds`, `LED_JUMP=0.05`) — SoC untouched. Version
-      bumped 0.7.0→0.7.1 so the Deck self-updater (T010) delivers it. Deploy + user
-      confirmation of anti-flicker/search pending.
+      bumped 0.7.0→0.7.1 so the Deck self-updater (T010) delivers it. Deployed to Deck
+      2026-12-26 15:52 (0445fad82, release v0.7.1; --check-update up-to-date, Xpad log
+      line, title `Acoustic Guitar 1.0` on display :1). User confirmation of
+      anti-flicker + on-screen search pending.
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP
