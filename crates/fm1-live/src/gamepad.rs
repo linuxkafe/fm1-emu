@@ -7,7 +7,7 @@
 //! - L2 / R2 (triggers): cycle selected RIGHT knob (KNOB1..KNOB4)
 //! - Right stick left/right: rotate selected RIGHT knob
 //! - D-pad: extra knob nudge (up/down = selected right knob, left/right = selected left knob)
-//! - A=PLAY, B=REC, X=SAVE, Y=HOME, Back=prev firmware, Start=next firmware, R3=fine/normal speed
+//! - A=PLAY, B=REC, X=SAVE, Y=HOME, Back=prev firmware, Start=firmware menu, L3=fine/normal speed, R3=theme
 
 use fm1_soc::Action;
 use std::os::unix::fs::OpenOptionsExt;
@@ -17,6 +17,8 @@ pub enum PadEvent {
     Action(Action),
     /// Request switching firmware by relative offset in catalog (-1/1).
     Firmware(i32),
+    /// Start button: toggle the on-screen firmware menu.
+    Menu,
     Note(String),
     NextTheme,
 }
@@ -100,6 +102,28 @@ impl Pad {
             absolute_mode: std::env::var("FM1_PAD_ABSOLUTE").map(|v| v == "1").unwrap_or(false),
             abs_target: [0; 7],
         })
+    }
+
+    /// Print raw joystick button/axis events for `secs` seconds so a Deck user can
+    /// report exactly what a button (e.g. R3) delivers, even under Steam Input.
+    pub fn probe(secs: u64) {
+        let Some(mut js) = LinuxJs::open_any() else {
+            eprintln!("pad-probe: no /dev/input/js0 or js1 found");
+            return;
+        };
+        eprintln!("pad-probe: press buttons for {secs}s (R3, L3, Start, Back)…");
+        let until = Instant::now() + std::time::Duration::from_secs(secs);
+        while Instant::now() < until {
+            for e in js.drain() {
+                if e.is_button() && e.value != 0 {
+                    eprintln!("pad-probe: button {} value {}", e.number, e.value);
+                } else if e.is_axis() && e.value.abs() > 16000 {
+                    eprintln!("pad-probe: axis {} value {}", e.number, e.value);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        eprintln!("pad-probe: done");
     }
 
     /// The panel index of the knob the left stick turns, to mark it on screen.
@@ -238,9 +262,9 @@ impl Pad {
                 } // Select/Back -> prev firmware
                 9 => {
                     if down {
-                        out.push(PadEvent::Firmware(1));
+                        out.push(PadEvent::Menu);
                     }
-                } // Start -> next firmware
+                } // Start -> toggle firmware menu
                 10 => {
                     if down {
                         self.fine = !self.fine;

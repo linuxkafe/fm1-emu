@@ -201,6 +201,8 @@ struct Opts {
     fw_sync: Option<Option<String>>,
     /// --touch-probe: print where raw touches land (a diagnostics for the touch mapping), then stop
     touch_probe: bool,
+    /// --pad-probe: print raw gamepad button/axis events for 12s, then stop
+    pad_probe: bool,
     /// --check-update: report whether a newer release exists; exit 0=up-to-date, 2=update-available, 1=error
     check_update: bool,
     /// --update-now: download and install the latest release, then exit and restart
@@ -223,6 +225,21 @@ fn catalog_pick(
     want: &str,
 ) -> Result<(String, String), String> {
     firmware::ensure_firmware(want)
+}
+
+/// The on-screen firmware menu for this run: upstream + hub catalog, local packages,
+/// favorites and the currently booted id. Shared by F5 and the Deck's Start button.
+fn build_fw_menu(boot_fw_id: &Option<String>) -> fwm::FwMenu {
+    let entries = catalog()
+        .into_iter()
+        .map(|(id, name, ver, _)| (id, name, ver))
+        .collect();
+    fwm::FwMenu::new(
+        entries,
+        &firmware::local_firmwares(),
+        firmware::load_favorites(),
+        boot_fw_id.clone(),
+    )
 }
 
 fn parse() -> Option<Opts> {
@@ -280,6 +297,7 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         headless: false,
         fw_sync: None,
         touch_probe: false,
+        pad_probe: false,
         check_update: false,
         update_now: false,
         no_auto_update: false,
@@ -308,6 +326,11 @@ fn parse_args(a: Vec<String>) -> Option<Opts> {
         }
         if a[i] == "--touch-probe" {
             o.touch_probe = true;
+            i += 1;
+            continue;
+        }
+        if a[i] == "--pad-probe" {
+            o.pad_probe = true;
             i += 1;
             continue;
         }
@@ -2131,7 +2154,8 @@ options: [--mhz 240] [--syx BANK.syx] [--midi all|none|NAME] [--midi-ch N] [--fl
                                  yours in %APPDATA%\\fm1-emu\\controllers or ~/.config/fm1-emu/controllers);
                                  auto: the profile made for a controller, for that input only
          [--midi-log]            print each MIDI message and what the profile made of it
-         [--flaky-core1 RATE [--seed N]] [--cpu1-survives] [--version] [--help]
+         [--flaky-core1 RATE [--seed N]] [--cpu1-survives] [--check-update] [--update-now]
+         [--no-auto-update] [--touch-probe] [--pad-probe] [--version] [--help]
 window: right-click a control, then move or press one of your controller's: MIDI learn (right-click
         again: cancel, Delete: unbind); F1 labels, F2 keys: panel / MIDI / auto; F3 records a WAV
 remote:   --remote PORT  another program plays and reads this run: JSON-RPC over a WebSocket on PORT,
@@ -2376,6 +2400,13 @@ fn main() {
         }
         return;
     }
+    if o.pad_probe {
+        #[cfg(target_os = "linux")]
+        gamepad::Pad::probe(12);
+        #[cfg(not(target_os = "linux"))]
+        eprintln!("--pad-probe is a Linux thing (/dev/input/js*)");
+        return;
+    }
     // Check/update flags: headless diagnostics or forced install
     if o.check_update {
         match updater::check() {
@@ -2394,25 +2425,19 @@ fn main() {
         }
     }
     if o.update_now {
-        match updater::check() {
-            Ok(Some(tag)) => match updater::apply(
-                &updater::asset_url(&tag).unwrap_or_default(),
-                &updater::target(),
-            ) {
+        // Force a re-pull even when the tag equals the running version; never re-exec
+        // with --update-now (that would loop). Restart manually to run the new binary.
+        match updater::latest_tag().ok_or_else(|| "could not reach the release page".to_string()) {
+            Ok(tag) => match updater::asset_url(&tag).and_then(|url| updater::apply(&url, &updater::target())) {
                 Ok(()) => {
-                    eprintln!("updated to {tag}");
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    restart(&args);
+                    eprintln!("updated to {tag}; restart fm1-live to run it");
+                    std::process::exit(0);
                 }
                 Err(e) => {
                     eprintln!("update failed: {e}");
                     std::process::exit(1);
                 }
             },
-            Ok(None) => {
-                eprintln!("already up to date");
-                std::process::exit(0);
-            }
             Err(e) => {
                 eprintln!("update check failed: {e}");
                 std::process::exit(1);
@@ -2971,13 +2996,15 @@ fn main() {
             pad_events.clear();
             p.poll(&mut pad_events);
             for ev in pad_events.drain(..) {
-                // when the firmware menu is open, route gamepad input to the menu
+                // when the firmware menu is open, route gamepad input to the menu.
+                // Key ids are the FM-1 matrix ids gamepad.rs emits: A=12, B=13, X=9, Y=8.
                 if menu_open {
+                    let mut close_menu = false;
                     if let Some(ref mut m) = fw_menu {
                         match ev {
                             gamepad::PadEvent::Action(Action::Key { id, down: true }) => match id {
-                                9 => {
-                                    // Start: select
+                                12 => {
+                                    // A: boot selected firmware
                                     if let Some(id) = m.sel_id() {
                                         let now: Vec<String> = std::env::args().skip(1).collect();
                                         let mut args = carried_over(&now);
@@ -2985,20 +3012,17 @@ fn main() {
                                         args.push(id.to_string());
                                         eprintln!("gamepad: switching firmware -> {id}");
                                         next = Some(args);
+                                        close_menu = true;
                                     }
                                 }
-                                8 | 1 => {
-                                    // Back or B: close
-                                    menu_open = false;
-                                    fw_menu = None;
-                                }
-                                2 => {
+                                13 => close_menu = true, // B: close
+                                9 => {
                                     // X: toggle favorite
                                     if let Some(new_favs) = m.toggle_fav() {
                                         firmware::save_favorites(&new_favs);
                                     }
                                 }
-                                3 => {
+                                8 => {
                                     // Y: remove local firmware package
                                     if let Some(id) = m.sel_id() {
                                         match firmware::remove_firmware(&id) {
@@ -3030,7 +3054,9 @@ fn main() {
                             }
                             gamepad::PadEvent::Action(_) => {}
                             gamepad::PadEvent::Note(_) => {}
-                            gamepad::PadEvent::Firmware(_) => {}
+                            gamepad::PadEvent::Menu | gamepad::PadEvent::Firmware(_) => {
+                                close_menu = true;
+                            } // Start/Back: close
                             gamepad::PadEvent::NextTheme => {
                                 theme_idx = (theme_idx + 1) % panel::THEMES.len();
                                 let (_, name, _) = panel::THEMES[theme_idx];
@@ -3038,6 +3064,10 @@ fn main() {
                                 notify(format!("theme: {name}"), &mut note, &mut note_at);
                             }
                         }
+                    }
+                    if close_menu {
+                        menu_open = false;
+                        fw_menu = None;
                     }
                 } else {
                     // normal synth control
@@ -3101,6 +3131,11 @@ fn main() {
                             let (_, name, _) = panel::THEMES[theme_idx];
                             theme = &panel::THEMES[theme_idx].2;
                             notify(format!("theme: {name}"), &mut note, &mut note_at);
+                        }
+                        gamepad::PadEvent::Menu => {
+                            fw_menu = Some(build_fw_menu(&boot_fw_id));
+                            menu_open = true;
+                            chord.release_all();
                         }
                         gamepad::PadEvent::Note(s) => {
                             notify(s, &mut note, &mut note_at);
@@ -3450,14 +3485,7 @@ fn main() {
                         menu_open = false;
                         fw_menu = None;
                     } else {
-                        let entries = catalog()
-                            .into_iter()
-                            .map(|(id, name, ver, _)| (id, name, ver))
-                            .collect();
-                        let local = firmware::local_firmwares();
-                        let favs = firmware::load_favorites();
-                        let cur = boot_fw_id.clone();
-                        fw_menu = Some(fwm::FwMenu::new(entries, &local, favs, cur));
+                        fw_menu = Some(build_fw_menu(&boot_fw_id));
                         menu_open = true;
                         chord.release_all();
                     }

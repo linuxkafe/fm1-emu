@@ -2,7 +2,7 @@
 project: sdfm1
 created: 2026-12-23
 current_sprint: sprint-02
-current_ticket: T010
+current_ticket: T011
 ---
 
 # sdfm1 Kanban
@@ -26,7 +26,11 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
 - [x] T010: Automatic app self-update (check release, download, swap, restart)
       done: updater.rs (semver compare, ELF check, atomic rename + .prev backup),
       --check-update/--update-now/--no-auto-update, background thread at startup;
-      release v0.7.0 asset updated
+      e2e local-HTTP test added in T011; release v0.7.0 asset updated
+- [ ] T011: AES audit of pending Deck items — code+tests+docs done; **Deck install + R3 check BLOCKED**
+      (ssh deck@steamdeck: No route to host). Fixes: Start opens firmware menu,
+      A/B/X/Y ids aligned, installed firmware version sidecar auto-update,
+      --update-now forced re-pull without loop, --pad-probe for R3 diagnosis.; L3 toggles fine/normal speed for knobs
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP

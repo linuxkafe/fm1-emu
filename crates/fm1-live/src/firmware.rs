@@ -343,15 +343,49 @@ pub fn ensure_firmware(id: &str) -> Result<(String, String), String> {
         )
     })?;
     let p = PathBuf::from(&path);
-    if !p.exists() {
+    let sidecar = p.with_extension("ver");
+    let update = needs_firmware_update(&p, &ver, &sidecar);
+    if !p.exists() || update {
         if url.is_empty() {
+            if p.exists() {
+                return Ok((format!("{name} {ver}").trim().to_string(), path));
+            }
             return Err(format!("firmware {id} has no package URL"));
         }
-        eprintln!("firmware {id}: downloading {url}");
-        download(&url, &p).map_err(|e| format!("firmware {id}: {e}"))?;
-        eprintln!("firmware {id}: saved to {}", p.display());
+        eprintln!(
+            "firmware {id}: {} {url}",
+            if update { "updating to" } else { "downloading" }
+        );
+        match download(&url, &p) {
+            Ok(()) => {
+                if !ver.is_empty() {
+                    let _ = fs::write(&sidecar, &ver);
+                }
+                eprintln!("firmware {id}: saved to {}", p.display());
+            }
+            Err(e) if p.exists() => {
+                eprintln!("firmware {id}: update failed ({e}); keeping installed package");
+            }
+            Err(e) => return Err(format!("firmware {id}: {e}")),
+        }
+    } else if !ver.is_empty() && !sidecar.exists() {
+        // One-time migration: record the version of an already-cached package.
+        let _ = fs::write(&sidecar, &ver);
     }
     Ok((format!("{name} {ver}").trim().to_string(), path))
+}
+
+/// Whether an installed package must be re-downloaded because the catalogue/hub
+/// advertises a newer version. `<id>.ver` records the version we last installed;
+/// a cached package without that sidecar is left alone so an upgrade never
+/// re-downloads every firmware at once.
+fn needs_firmware_update(path: &Path, ver: &str, sidecar: &Path) -> bool {
+    if ver.is_empty() || !path.exists() {
+        return false;
+    }
+    fs::read_to_string(sidecar)
+        .map(|old| old.trim() != ver)
+        .unwrap_or(false)
 }
 
 pub fn sync(ids: &[String]) -> Result<(), String> {
@@ -440,6 +474,7 @@ pub fn remove_firmware(id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     std::fs::remove_file(&p).map_err(|e| format!("remove {}: {e}", p.display()))?;
+    let _ = std::fs::remove_file(p.with_extension("ver"));
     Ok(true)
 }
 
@@ -525,12 +560,16 @@ pub fn install_external(id: &str) -> Result<(String, String), String> {
         .find(|(hid, _, _, _, _)| hid.eq_ignore_ascii_case(want))
         .ok_or_else(|| format!("no firmware {id:?} in hub catalogue ({})", hub_catalog_path().display()))?;
     let p = PathBuf::from(&path);
+    let sidecar = p.with_extension("ver");
     let label = format!("{name} {ver}").trim().to_string();
-    if p.exists() {
+    if p.exists() && !needs_firmware_update(&p, &ver, &sidecar) {
         return Ok((label, path));
     }
     eprintln!("firmware {hid}: downloading from {url}");
     download(&url, &p).map_err(|e| format!("{hid}: {e}"))?;
+    if !ver.is_empty() {
+        let _ = fs::write(&sidecar, &ver);
+    }
     eprintln!("firmware {hid}: saved to {}", p.display());
     Ok((label, path))
 }
@@ -580,5 +619,23 @@ mod tests {
         assert_eq!(entries[0].2, "1.32.2");
         assert_eq!(entries[0].4, "https://thefirmwarehub.com/fw/infekt-1.32.2.fwsc");
         assert_eq!(entries[1].0, "zp12");
+    }
+
+    #[test]
+    fn installed_firmware_updates_only_on_a_version_bump() {
+        let d = std::env::temp_dir().join(format!("fm1-fwver-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&d);
+        let pkg = d.join("demo.fwsc");
+        let ver = d.join("demo.ver");
+        fs::write(&pkg, b"not a real package").unwrap();
+
+        // No sidecar: one-time migration, never force a re-download of cached packages.
+        assert!(!needs_firmware_update(&pkg, "1.0", &ver));
+        fs::write(&ver, "1.0").unwrap();
+        assert!(!needs_firmware_update(&pkg, "1.0", &ver));
+        assert!(needs_firmware_update(&pkg, "1.1", &ver));
+        assert!(!needs_firmware_update(&pkg, "", &ver));
+
+        let _ = fs::remove_dir_all(&d);
     }
 }

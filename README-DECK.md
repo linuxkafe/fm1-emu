@@ -27,7 +27,7 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
 
 - **R3 theme cycling**: Press R3 (btn 11) to cycle panel themes (works also in menu)
   - default, cool-gray, black, orange, black-green, purple, white-blue
-  - Note: R3 no longer toggles fine/normal speed (speed is env-tunable via `FM1_PAD_FINE`)
+  - L3 (btn 10) toggles knob speed between FINE and NORMAL while running; `FM1_PAD_*` env vars tune it at start
 
 - **Add external firmware**: Use `--fw add <id>` to install any firmware from the Firmware Hub catalogue
   - Example: `fm1-live --fw add infekt` (alias `infekted` also works)
@@ -76,19 +76,19 @@ through the compositor's native touch protocol.
 ### Gamepad
 | Button | Action |
 |--------|--------|
-| A (PLAY) | Play note |
-| B (REC) | Record WAV |
+| A (PLAY) | Play note / Boot selected firmware (in menu) |
+| B (REC) | Record WAV / Close firmware menu |
 | X | Save / Toggle favorite (in menu) |
-| Y (HOME) | MIDI learn |
+| Y (HOME) | MIDI learn / Remove local firmware package (in menu) |
 | LB/RB | Cycle left knob |
 | L2/R2 | Cycle right knob |
-| Left stick | Rotate selected left knob |
+| Left stick | Rotate selected left knob (speed follows deflection; L3 toggles FINE/NORMAL) |
 | Right stick | Rotate selected right knob |
-| D-pad | Knob nudge |
-| Start | Open firmware menu |
-| Back | Previous firmware (outside menu) |
+| D-pad | Knob nudge / Navigate firmware menu |
+| Start | Open/close firmware menu |
+| Back | Previous firmware / Close firmware menu |
 | R3 | Cycle panel theme |
-| L3 | Show knob info |
+| L3 | Toggle FINE/NORMAL knob speed |
 
 ### Keyboard
 - `F3`: Record WAV
@@ -114,6 +114,9 @@ through the compositor's native touch protocol.
 | `FM1_CHORD_HOLD` | auto | Chord hold mode (0=off, 1=on, auto=until native touch arrives) |
 | `FM1_HOLD_MS` | 1200 | Chord timeout in milliseconds |
 | `FM1_TOUCH` | unset | Native compositor touch by default; `off` disables, `evdev` or `/dev/input/eventN` forces raw evdev (may need sudo) |
+| `FM1_AUTO_UPDATE` | unset | `0` disables the background self-update check |
+| `FM1_UPDATE_BASE` | github.com/linuxkafe/fm1-emu | Release base URL for the self-update check (test override) |
+| `FM1_UPDATE_TARGET` | `/proc/self/exe` | Binary path replaced by the self-update (test override) |
 
 ## Building for Deck
 
@@ -137,9 +140,21 @@ binary is kept at `<exe>.prev`; re-run the old binary to revert.
 
 Manual checks:
 - `fm1-live --check-update`: exit 0=up-to-date, 2=new version available, 1=error.
-- `fm1-live --update-now`: force download+install+restart.
+- `fm1-live --update-now`: force download+install (restart manually to run it).
+
+### Firmware auto-update
+The upstream and Firmware Hub catalogues refresh in the background (every 6 hours).
+Each installed package records its version in `<id>.ver` next to `<id>.fwsc`; when the
+catalogue advertises a newer version, the package is re-downloaded on next boot
+(keeping the old file if the download fails). Cached packages without a `.ver`
+sidecar are left alone on the first upgrade.
 
 ## Troubleshooting
+
+### A gamepad button does nothing (e.g. R3 does not change theme)
+Steam Input can remap buttons on the Deck. Run `fm1-live --pad-probe`, press R3, L3,
+Start and Back, and report the printed `button N` numbers. Button 11 is expected for
+R3 and 10 for L3.
 
 ### Touch not working in Gaming Mode
 By default touch comes from the compositor, with no special permissions. Check what arrives at the window:
