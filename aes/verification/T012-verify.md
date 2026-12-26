@@ -12,4 +12,9 @@
 - X11 window title: `FM-1 · Anemoïa 2.4 — 1.00x real time | ...`; `~/.local/share/fm1-emu/state.json` = `{"id":"anemoa","path":".../anemoa.fwsc"}`.
 - `jstest`/`evtest` established actual button numbers 0..10 (Select 6, Start 7, Mode 8, L3 9, R3 10).
 
-**Not verified:** physical R3 / Start press on hardware (no operator input during run); `--pad-probe` available to capture raw press events if needed. Verdict: **PASS (code + device layout)**, hardware press pending user confirmation.
+## Final parity (2026-12-26 14:29 GMT)
+- Re-deployed final release binary `92ed64dc7-dirty` to `deck@steamdeck:~/bin/fm1-live`; SHA-256 `b4526eda39436dc4f0b90b025574b1edc7f086875b2a5023bbdeb554d67913b6` matches `v0.7.0/fm1-live-x86_64` and local `target/release/fm1-live`.
+- `--check-update`: `up to date` (exit 0); `state.json` = `anemoa`.
+- Desktop launch of the final binary: window title `FM-1 · Anemoïa 2.4 — ...`, log `gamepad: opened /dev/input/js0 (11 buttons, Xpad layout, "Microsoft X-Box 360 pad 0")`.
+
+**Not verified:** physical R3 / Start press on hardware (no operator input during run); `--pad-probe` available to capture raw press events if needed. Verdict: **PASS (code + device layout + final deploy)**, hardware press pending user confirmation.
