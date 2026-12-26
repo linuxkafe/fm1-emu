@@ -2843,12 +2843,41 @@ fn main() {
     let (mut last_y, mut drag_acc) = (0f32, 0f32);
     let mut menu_track_y: Option<f32> = None;
     let mut menu_track_acc = 0f32;
+    let mut led_smooth = [0f32; 41];
+    let mut last_frame = Instant::now();
     let mut last_title = Instant::now();
     // the controller: its labels over the panel, MIDI learn, the keys' mode
     let mut labels = false;
     let mut right_was = false;
     let mut note = String::new(); // what the title says for a few seconds
     let mut note_at = Instant::now();
+    fn menu_tap(px: f32, py: f32, m: &mut fwm::FwMenu) {
+        let (mx, my, mw, _) = panel::fw_menu_region();
+        let (x, y) = (px as usize, py as usize);
+        if let Some(key) = fwm::search_key_at(x, y, mx, my) {
+            match key {
+                fwm::SearchKey::Char(c) => m.filter_char(c),
+                fwm::SearchKey::Backspace => m.filter_back(),
+                fwm::SearchKey::Clear => m.filter_clear(),
+            }
+            return;
+        }
+        let row_top = my + 120;
+        if y >= row_top && x >= mx + 28 && x < mx + mw - 28 {
+            let rel = (y - row_top) / panel::FW_MENU_ROW_H;
+            if rel < fwm::VISIBLE {
+                if x < mx + 80 {
+                    // star column: favorite the row under the finger
+                    m.move_sel((m.top() + rel) as i32 - m.sel() as i32, fwm::VISIBLE);
+                    if let Some(favs) = m.toggle_fav() {
+                        firmware::save_favorites(&favs);
+                    }
+                } else {
+                    m.tap(rel as f32, m.top());
+                }
+            }
+        }
+    }
     fn notify(s: String, note: &mut String, note_at: &mut Instant) {
         eprintln!("{s}");
         *note = s;
@@ -3049,7 +3078,7 @@ fn main() {
                             gamepad::PadEvent::Action(Action::Enc { enc, clicks }) => {
                                 if let Some(i) = ENCS.iter().position(|e| e.1 == enc) {
                                     // D-pad on hat 6 (LEFT/RIGHT knob) -> up/down
-                                    m.move_sel(-clicks, 12);
+                                    m.move_sel(-clicks, fwm::VISIBLE);
                                 }
                             }
                             gamepad::PadEvent::Action(_) => {}
@@ -3200,9 +3229,16 @@ fn main() {
                     }
                 };
                 if f.new {
-                    f.grab = panel::hit(px, py);
-                    if let Some(Ctl::Key(k)) = f.grab {
-                        f.vel = panel::key_vel(k, py);
+                    if menu_open {
+                        if let Some(ref mut m) = fw_menu {
+                            menu_tap(px, py, m);
+                        }
+                        f.grab = None;
+                    } else {
+                        f.grab = panel::hit(px, py);
+                        if let Some(Ctl::Key(k)) = f.grab {
+                            f.vel = panel::key_vel(k, py);
+                        }
                     }
                 }
                 match f.grab {
@@ -3258,17 +3294,24 @@ fn main() {
         let pressed = win.get_mouse_down(MouseButton::Left);
         if let Some((mx, my)) = pos {
             if pressed && !was_pressed {
-                grab = panel::hit(mx, my);
-                last_y = my;
-                drag_acc = 0.0;
-                if let Some(Ctl::Key(k)) = grab {
-                    mouse_vel = panel::key_vel(k, my);
-                    let rel = chord.down(k as usize);
-                    for k in rel {
-                        let _ = tx.send(Action::Key {
-                            id: k as u8,
-                            down: false,
-                        });
+                if menu_open {
+                    if let Some(ref mut m) = fw_menu {
+                        menu_tap(mx, my, m);
+                    }
+                    grab = None;
+                } else {
+                    grab = panel::hit(mx, my);
+                    last_y = my;
+                    drag_acc = 0.0;
+                    if let Some(Ctl::Key(k)) = grab {
+                        mouse_vel = panel::key_vel(k, my);
+                        let rel = chord.down(k as usize);
+                        for k in rel {
+                            let _ = tx.send(Action::Key {
+                                id: k as u8,
+                                down: false,
+                            });
+                        }
                     }
                 }
             } else if pressed {
@@ -3322,7 +3365,7 @@ fn main() {
                             0
                         };
                         if step != 0 {
-                            m.move_sel(step, 12);
+                            m.move_sel(step, fwm::VISIBLE);
                         }
                     }
                 } else {
@@ -3372,11 +3415,12 @@ fn main() {
             if let Some((_, my)) = pos {
                 if let Some(prev) = menu_track_y {
                     menu_track_acc += prev - my;
-                    let step = (menu_track_acc / 42.0).trunc() as i32; // ~42px per row
+                    let row_h = panel::FW_MENU_ROW_H as f32;
+                    let step = (menu_track_acc / row_h).trunc() as i32;
                     if step != 0 {
-                        menu_track_acc -= step as f32 * 42.0;
+                        menu_track_acc -= step as f32 * row_h;
                         if let Some(ref mut m) = fw_menu {
-                            m.move_sel(step, 12);
+                            m.move_sel(step, fwm::VISIBLE);
                         }
                     }
                 }
@@ -3492,12 +3536,68 @@ fn main() {
                 }
                 Key::Up if menu_open => {
                     if let Some(ref mut m) = fw_menu {
-                        m.move_sel(-1, 12);
+                        m.move_sel(-1, fwm::VISIBLE);
                     }
                 }
                 Key::Down if menu_open => {
                     if let Some(ref mut m) = fw_menu {
-                        m.move_sel(1, 12);
+                        m.move_sel(1, fwm::VISIBLE);
+                    }
+                }
+                Key::Backspace if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        m.filter_back();
+                    }
+                }
+                Key::Delete if menu_open => {
+                    if let Some(ref mut m) = fw_menu {
+                        m.filter_clear();
+                    }
+                }
+                // X/Y keep their favorite/remove shortcuts, but only while not typing a
+                // search: once the filter has text, x/y are letters like any other
+                Key::X | Key::Y if menu_open && fw_menu.as_ref().map_or(true, |m| m.filter().is_empty()) => {
+                    if let Some(ref mut m) = fw_menu {
+                        if k == Key::X {
+                            if let Some(favs) = m.toggle_fav() {
+                                firmware::save_favorites(&favs);
+                            }
+                        } else if let Some(id) = m.sel_id() {
+                            let id = id.to_string();
+                            match firmware::remove_firmware(&id) {
+                                Ok(true) => notify(
+                                    format!("removed {id} (reopen menu to refresh)"),
+                                    &mut note,
+                                    &mut note_at,
+                                ),
+                                Ok(false) => {
+                                    notify(format!("{id} not installed"), &mut note, &mut note_at)
+                                }
+                                Err(e) => {
+                                    notify(format!("remove failed: {e}"), &mut note, &mut note_at)
+                                }
+                            }
+                        }
+                    }
+                }
+                k if menu_open => {
+                    // Search the firmware list by typing; letters/digits/space/-/_/.
+                    let ch = if (Key::A..=Key::Z).contains(&k) {
+                        Some((b'a' + (k as u8 - Key::A as u8)) as char)
+                    } else if (Key::Key0..=Key::Key9).contains(&k) {
+                        Some((b'0' + (k as u8 - Key::Key0 as u8)) as char)
+                    } else {
+                        match k {
+                            Key::Space => Some(' '),
+                            Key::Minus => Some('-'),
+                            Key::Period => Some('.'),
+                            _ => None,
+                        }
+                    };
+                    if let Some(ch) = ch {
+                        if let Some(ref mut m) = fw_menu {
+                            m.filter_char(ch);
+                        }
                     }
                 }
                 Key::Enter if menu_open => {
@@ -3600,9 +3700,11 @@ fn main() {
             space_rec = win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift);
         }
         let shift = space_rec;
-        for k in win.get_keys() {
-            if let Some(id) = piano(k).or_else(|| button(k, shift)) {
-                want[id as usize] = true;
+        if !menu_open {
+            for k in win.get_keys() {
+                if let Some(id) = piano(k).or_else(|| button(k, shift)) {
+                    want[id as usize] = true;
+                }
             }
         }
         if let Some(Ctl::Key(id) | Ctl::Btn(id)) = grab {
@@ -3660,7 +3762,15 @@ fn main() {
         {
             // the emulator thread waits on this lock to publish a frame: copy, then draw unlocked
             fb.clone_from(&lcd.lock().unwrap());
-            let lit = *leds.lock().unwrap();
+            let raw_leds = *leds.lock().unwrap();
+            let now_frame = Instant::now();
+            panel::smooth_leds(
+                &mut led_smooth,
+                &raw_leds,
+                now_frame.duration_since(last_frame).as_secs_f32(),
+            );
+            last_frame = now_frame;
+            let lit = led_smooth;
             // (the controller's buttons and keys show as pressed too)
             let mut shown_down = down;
             for i in 0..41 {

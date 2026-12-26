@@ -374,9 +374,24 @@ pub fn disc(buf: &mut [u32], cx: f32, cy: f32, r: f32, f: impl Fn(f32, f32) -> u
     }
 }
 
+/// Fold common accented letters to their ASCII base so firmware names like
+/// "Anemoïa" render instead of showing blanks in the 5x7 font.
+fn fold(c: char) -> char {
+    match c.to_ascii_lowercase() {
+        'à' | 'á' | 'â' | 'ã' | 'ä' => 'A',
+        'ç' => 'C',
+        'è' | 'é' | 'ê' | 'ë' => 'E',
+        'ì' | 'í' | 'î' | 'ï' => 'I',
+        'ñ' => 'N',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'O',
+        'ù' | 'ú' | 'û' | 'ü' => 'U',
+        _ => c.to_ascii_uppercase(),
+    }
+}
+
 /// 5x7 glyphs, one byte per column, bit 0 at the top.
 fn glyph(c: char) -> [u8; 5] {
-    match c {
+    match fold(c) {
         '0' => [0x3E, 0x51, 0x49, 0x45, 0x3E],
         '1' => [0x00, 0x42, 0x7F, 0x40, 0x00],
         '2' => [0x42, 0x61, 0x51, 0x49, 0x46],
@@ -419,8 +434,20 @@ fn glyph(c: char) -> [u8; 5] {
         '.' => [0x00, 0x60, 0x60, 0x00, 0x00],
         '<' => [0x08, 0x14, 0x22, 0x41, 0x00],
         '>' => [0x00, 0x41, 0x22, 0x14, 0x08],
+        ':' => [0x00, 0x08, 0x00, 0x08, 0x00],
+        '(' => [0x0E, 0x10, 0x10, 0x10, 0x0E],
+        ')' => [0x38, 0x04, 0x04, 0x04, 0x38],
+        '*' | '★' => [0x08, 0x2A, 0x1C, 0x2A, 0x08],
+        '☆' => [0x08, 0x14, 0x22, 0x14, 0x08],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x7F],
+        '?' => [0x3E, 0x41, 0x06, 0x00, 0x08],
         _ => [0; 5],
     }
+}
+
+/// Text left-aligned at x, `scale` pixels per font dot.
+pub fn text_left(buf: &mut [u32], x: f32, y: f32, s: &str, scale: usize, color: u32) {
+    text(buf, x + (s.len() * 6 * scale) as f32 / 2.0, y, s, scale, color);
 }
 
 /// Text centred on cx, `scale` pixels per font dot.
@@ -553,6 +580,26 @@ fn bright(f: f32) -> f32 {
         0.0
     } else {
         led
+    }
+}
+
+/// A jump bigger than this in the LED's lit fraction is a real on/off, not the
+/// frame-to-frame wobble of a dim LED's fast pulse train.
+pub const LED_JUMP: f32 = 0.05;
+
+/// Smooth the firmware's LED fractions across frames. `led_shown` averages over
+/// ~40 ms of emulated time, so a dim LED pulsing faster than that wobbles from
+/// frame to frame; the square root in `bright()` then turns a small fraction
+/// wobble into a large tint change, which reads as flicker. A ~150 ms EMA damps
+/// that wobble while real on/off changes (> `LED_JUMP`) follow at once.
+pub fn smooth_leds(prev: &mut [f32; 41], now: &[f32; 41], dt: f32) {
+    let k = 1.0 - (-dt.clamp(0.001, 0.1) / 0.15).exp();
+    for (p, &n) in prev.iter_mut().zip(now.iter()) {
+        *p = if (n - *p).abs() > LED_JUMP {
+            n
+        } else {
+            *p + k * (n - *p)
+        };
     }
 }
 
@@ -1132,57 +1179,237 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn led_smoothing_damps_dim_wobble_but_follows_a_real_on_off_at_once() {
+        let mut prev = [0.034f32; 41];
+        let mut now = prev;
+        // A dim LED's pulse train read one 16 ms frame at a time: 0.027..0.041.
+        for i in 0..60 {
+            now[3] = if i % 2 == 0 { 0.027 } else { 0.041 };
+            smooth_leds(&mut prev, &now, 0.016);
+            assert!(
+                (prev[3] - 0.034).abs() < 0.002,
+                "dim wobble should stay damped, got {}",
+                prev[3]
+            );
+        }
+        // A real press jumps to a lit LED (1 matrix column in 11, ~0.09) at once.
+        now[3] = 0.09;
+        smooth_leds(&mut prev, &now, 0.016);
+        assert_eq!(prev[3], 0.09);
+        now[3] = 0.0;
+        smooth_leds(&mut prev, &now, 0.016);
+        assert_eq!(prev[3], 0.0);
+    }
+
+    #[test]
+    fn firmware_menu_is_large_and_text_is_left_aligned_inside_it() {
+        canvas(W);
+        let mut buf = vec![0x000000; W * H];
+        let rows = ["★ Anemoïa 2.4 (running)", "☆ Felucca 1.8.5 (cloud)"];
+        draw_fw_menu(&mut buf, &rows, 0, 0, "an");
+        let (mx, my, mw, mh) = fw_menu_region();
+        assert!(mw >= 1000 && mh >= 700, "menu should be large");
+        // selected row text (white pixels) starts to the right of the left margin
+        let ry = my + 120 + 11;
+        let lit: Vec<usize> = (mx..mx + 300)
+            .filter(|&x| buf[ry * W + x] == 0xffffff)
+            .collect();
+        assert!(
+            lit.iter().all(|&x| x >= mx + 40),
+            "text must not spill left of the menu"
+        );
+        assert!(!lit.is_empty(), "selected row should render bright text");
+        // the card background replaced the panel behind it
+        assert_ne!(buf[(my + mh / 2) * W + mx + mw / 2], 0x000000);
+    }
 }
 
 /// The firmware menu overlay's bounding rectangle (x, y, w, h) in panel pixels.
 pub fn fw_menu_region() -> (usize, usize, usize, usize) {
-    (240usize, 130usize, 800usize, 560usize)
+    (60, 30, 1160, 760)
 }
 
-/// Firmware menu overlay: rows with star (favorite), "running", "cloud" marks.
+/// Firmware menu row height in panel pixels.
+pub const FW_MENU_ROW_H: usize = 44;
+
+/// Large, high-contrast firmware menu: search bar, `fwm::VISIBLE` legible rows
+/// at scale 3, favorite/running/cloud marks, a scroll indicator and an on-screen
+/// touch keyboard for searching without a physical keyboard. `rows` are
+/// formatted by `main`.
 pub fn draw_fw_menu(buf: &mut [u32], rows: &[&str], sel: usize, top: usize, filter: &str) {
-    const MW: usize = 800;
-    const MH: usize = 560;
-    let mx = (W - MW) / 2;
-    let my = (H - MH) / 2;
-    // semi-transparent backdrop
-    for y in my..my + MH {
-        for x in mx..mx + MW {
-            let p = buf[y * W + x];
-            let r = ((p >> 16) & 0xff) / 3;
-            let g = ((p >> 8) & 0xff) / 3;
-            let b = (p & 0xff) / 3;
-            buf[y * W + x] = 0xff000000 | (r << 16) | (g << 8) | b;
-        }
+    let (mx, my, mw, mh) = fw_menu_region();
+    let (mx, my) = (mx as i32, my as i32);
+    let (mw, mh) = (mw as i32, mh as i32);
+    // solid dark card: text never competes with the synth panel behind it
+    rrect(
+        buf,
+        mx as f32,
+        my as f32,
+        mw as f32,
+        mh as f32,
+        22.0,
+        0x141d27,
+        0x0e151d,
+    );
+    for x in mx..mx + mw {
+        put(buf, x, my, 0x3a86ff, 1.0);
+        put(buf, x, my + mh - 1, 0x3a86ff, 1.0);
     }
-    // border & title
-    let title = "SELECT FIRMWARE  (A: boot  X: star  Y/Del: remove  B/Esc: close)";
-    text(buf, (mx + 20) as f32, (my + 20) as f32, title, 2, 0x3a86ff);
-    if !filter.is_empty() {
-        text(
-            buf,
-            (mx + 20) as f32,
-            (my + 45) as f32,
-            &format!("Search: {filter}_"),
-            2,
-            0xffd166,
-        );
+    for y in my..my + mh {
+        put(buf, mx, y, 0x3a86ff, 1.0);
+        put(buf, mx + mw - 1, y, 0x3a86ff, 1.0);
     }
+    // header
+    text_left(
+        buf,
+        (mx + 34) as f32,
+        (my + 18) as f32,
+        "SELECT FIRMWARE",
+        3,
+        0x8ec5ff,
+    );
+    text_left(
+        buf,
+        (mx + 380) as f32,
+        (my + 22) as f32,
+        "A: BOOT  X: STAR  Y: REMOVE  B/ESC: CLOSE",
+        2,
+        0x9bb0c2,
+    );
+    // always-visible search bar
+    rrect(
+        buf,
+        (mx + 28) as f32,
+        (my + 58) as f32,
+        (mw - 56) as f32,
+        46.0,
+        8.0,
+        0x243549,
+        0x1a2838,
+    );
+    text_left(
+        buf,
+        (mx + 44) as f32,
+        (my + 69) as f32,
+        &format!("SEARCH: {filter}_"),
+        3,
+        if filter.is_empty() { 0x8fa6b8 } else { 0xffd166 },
+    );
+    text_left(
+        buf,
+        (mx + 870) as f32,
+        (my + 71) as f32,
+        "TAP KEYS OR TYPE",
+        2,
+        0x8fa6b8,
+    );
+
     // rows
-    let visible = 12;
-    let row_h = 36;
-    let start_y = my + 80;
-    for (idx, row) in rows.iter().skip(top).take(visible).enumerate() {
+    let visible = crate::fwm::VISIBLE;
+    let row_h = FW_MENU_ROW_H as i32;
+    let start_y = my + 120;
+    let max_chars = (mw as usize - 130) / (6 * 3);
+    for idx in 0..visible {
         let abs_idx = top + idx;
-        let ry = start_y + idx * row_h;
+        let Some(row) = rows.get(abs_idx) else { break };
+        let ry = start_y + idx as i32 * row_h;
         let is_sel = abs_idx == sel;
-        let bg = if is_sel { 0x2a4d69 } else { 0x1b2a38 };
+        let bg = if is_sel {
+            0x2a4d69
+        } else if idx % 2 == 0 {
+            0x182635
+        } else {
+            0x14202d
+        };
         for y in ry..ry + row_h - 2 {
-            for x in mx + 20..mx + MW - 20 {
-                buf[y * W + x] = bg;
+            for x in mx + 28..mx + mw - 28 {
+                buf[y as usize * W + x as usize] = bg;
             }
         }
-        let col = if is_sel { 0xffffff } else { 0xa0aab0 };
-        text(buf, (mx + 30) as f32, (ry + 8) as f32, row, 2, col);
+        if is_sel {
+            for y in ry..ry + row_h - 2 {
+                for x in mx + 28..mx + 34 {
+                    buf[y as usize * W + x as usize] = 0x3a86ff;
+                }
+            }
+            for x in mx + 28..mx + mw - 28 {
+                put(buf, x, ry, 0x5aa6ff, 1.0);
+                put(buf, x, ry + row_h - 3, 0x5aa6ff, 1.0);
+            }
+        }
+        let col = if is_sel { 0xffffff } else { 0xdce8f0 };
+        let (star, rest) = if let Some(r) = row.strip_prefix('★') {
+            ("★ ", r)
+        } else if let Some(r) = row.strip_prefix('☆') {
+            ("☆ ", r)
+        } else {
+            ("", *row)
+        };
+        let star_col = if star.starts_with('★') {
+            0xffd166
+        } else {
+            0x6f8294
+        };
+        let cut = rest.char_indices().nth(max_chars).map_or(rest.len(), |(i, _)| i);
+        let rest = &rest[..cut];
+        text_left(
+            buf,
+            (mx + 46) as f32,
+            (ry + 11) as f32,
+            star,
+            3,
+            star_col,
+        );
+        text_left(
+            buf,
+            (mx + 46 + 36) as f32,
+            (ry + 11) as f32,
+            rest,
+            3,
+            col,
+        );
+    }
+    // scrollbar
+    if rows.len() > visible {
+        let (sx, sy, sh) = (mx + mw - 20, start_y, visible as i32 * row_h);
+        for y in sy..sy + sh {
+            put(buf, sx, y, 0x243549, 1.0);
+        }
+        let thumb = (sh as usize * visible / rows.len()).max(12) as i32;
+        let pos = (top * (sh as usize - thumb as usize) / (rows.len() - visible).max(1)) as i32;
+        for y in sy + pos..sy + pos + thumb {
+            put(buf, sx, y, 0x5aa6ff, 1.0);
+        }
+    }
+    // on-screen touch keyboard: search without a physical keyboard
+    let key_rows = ["ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789-_."];
+    for row in 0..crate::fwm::KEY_ROWS {
+        for col in 0..crate::fwm::KEY_COLS {
+            let label: Option<&str> = match (row, col) {
+                (0 | 1, 1..=13) => key_rows[row].get((col - 1)..col),
+                (2, 0..=12) => key_rows[2].get(col..col + 1),
+                (2, 13..=14) => Some("BKSP"),
+                (2, 15) => Some("CLR"),
+                _ => None,
+            };
+            let Some(label) = label else { continue };
+            let kx = mx + crate::fwm::KEY_X as i32 + col as i32 * crate::fwm::KEY_PITCH as i32;
+            let ky = my + crate::fwm::KEY_Y as i32 + row as i32 * crate::fwm::KEY_PITCH as i32;
+            let special = row == 2 && col >= 13;
+            rrect(
+                buf,
+                kx as f32,
+                ky as f32,
+                crate::fwm::KEY_W as f32,
+                crate::fwm::KEY_H as f32,
+                5.0,
+                if special { 0x2f3a4a } else { 0x243549 },
+                if special { 0x232d3a } else { 0x1a2838 },
+            );
+            let cx = kx + crate::fwm::KEY_W as i32 / 2 - (label.len() * 6) as i32 / 2;
+            text_left(buf, cx as f32, (ky + 6) as f32, label, 2, 0xe4edf5);
+        }
     }
 }

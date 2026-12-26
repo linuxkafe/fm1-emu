@@ -15,19 +15,28 @@ A port of the FM-1 synthesizer emulator to Steam Deck with native Deck controls.
   - Every finger has its own independent key/knob grab
   - Chord-hold fallback activates automatically until compositor touch is detected (or force with `FM1_CHORD_HOLD=1`)
 
-- **Firmware menu**:
-  - Open with Start (btn 9) or F5
+- **Firmware menu** (large, high-contrast overlay covering most of the panel):
+  - Open with Start or F5
   - Navigate with D-pad/Up-Down, mouse wheel, or right trackpad (vertical drag)
   - A/Enter: boot selected firmware (downloads it on demand from upstream or the Firmware Hub)
-  - X: toggle favorite (star)
-  - Y/Delete: remove local firmware package
-  - Back (btn 8): close menu (keeps previous firmware outside menu)
+  - X: toggle favorite (star) — also by tapping a row's star column
+  - Y: remove local firmware package
+  - Delete: clear the search; Backspace: remove the last search character
+  - Back: close menu (keeps previous firmware outside menu)
+  - **Search**: type letters/digits/space/-/_/. on a keyboard, or tap the on-screen
+    touch keyboard at the bottom of the menu (A–Z, 0–9, -_., BKSP, CLR).
+    The list filters live (id or name, case-blind); typing `x`/`y` while searching
+    filters instead of running the favorite/remove shortcuts.
   - Favorites persist in `~/.local/share/fm1-emu/favorites.json`
   - Lists both upstream firmwares and hub-only firmwares (marked `(hub)` in `--fw list`)
 
-- **R3 theme cycling**: Press R3 (btn 11) to cycle panel themes (works also in menu)
+- **Button LED anti-flicker**: the GUI smooths the firmware's LED duty fractions
+  (~150 ms EMA); a dim LED's pulse train wobble no longer reads as flicker, while
+  a real on/off change still lands on the next frame. Emulation timing is untouched.
+
+- **R3 theme cycling**: Press R3 to cycle panel themes (works also in menu)
   - default, cool-gray, black, orange, black-green, purple, white-blue
-  - L3 (btn 10) toggles knob speed between FINE and NORMAL while running; `FM1_PAD_*` env vars tune it at start
+  - L3 toggles knob speed between FINE and NORMAL while running; `FM1_PAD_*` env vars tune it at start
 
 - **Add external firmware**: Use `--fw add <id>` to install any firmware from the Firmware Hub catalogue
   - Example: `fm1-live --fw add infekt` (alias `infekted` also works)

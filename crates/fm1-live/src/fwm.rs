@@ -1,6 +1,57 @@
 //! The firmware menu, as a pure state machine: rows, filter, selection, favorites,
 //! scrolling, hit-testing. No I/O — `main` owns the catalog and the favorites file.
 
+/// Rows visible at once in the enlarged on-screen firmware menu.
+pub const VISIBLE: usize = 12;
+
+/// On-screen search keyboard geometry, in panel pixels relative to `fw_menu_region()`.
+/// 3 rows x 16 cells, so the Deck's touchscreen can search without a physical keyboard.
+pub const KEY_X: usize = 28;
+pub const KEY_Y: usize = 660;
+pub const KEY_COLS: usize = 16;
+pub const KEY_ROWS: usize = 3;
+pub const KEY_W: usize = 65;
+pub const KEY_H: usize = 26;
+pub const KEY_GAP: usize = 4;
+pub const KEY_PITCH: usize = KEY_W + KEY_GAP;
+
+const KEY_ROW_0: &str = "ABCDEFGHIJKLM";
+const KEY_ROW_1: &str = "NOPQRSTUVWXYZ";
+const KEY_ROW_2: &str = "0123456789-_.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKey {
+    Char(char),
+    Backspace,
+    Clear,
+}
+
+/// Hit-test the on-screen search keyboard. `x`/`y` are panel pixels, `mx`/`my`
+/// the top-left of the menu card.
+pub fn search_key_at(x: usize, y: usize, mx: usize, my: usize) -> Option<SearchKey> {
+    let (x, y) = (x.checked_sub(mx + KEY_X)?, y.checked_sub(my + KEY_Y)?);
+    let row = y / KEY_PITCH;
+    if row >= KEY_ROWS || y % KEY_PITCH >= KEY_H {
+        return None;
+    }
+    let col = x / KEY_PITCH;
+    if col >= KEY_COLS || x % KEY_PITCH >= KEY_W {
+        return None;
+    }
+    match row {
+        0 | 1 if col >= 1 && col <= 13 => {
+            let keys = if row == 0 { KEY_ROW_0 } else { KEY_ROW_1 };
+            keys.chars().nth(col - 1).map(SearchKey::Char)
+        }
+        _ if row == 2 && col < KEY_ROW_2.len() => {
+            KEY_ROW_2.chars().nth(col).map(SearchKey::Char)
+        }
+        _ if row == 2 && col < 15 => Some(SearchKey::Backspace),
+        _ if row == 2 => Some(SearchKey::Clear),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: String,
@@ -125,10 +176,10 @@ impl FwMenu {
         self.rows.get(self.sel).map(|r| r.id.as_str())
     }
 
-    /// A typed letter filters the list (id or name, case-blind); the selection
-    /// jumps to the running row's successor in the new list, staying visible.
+    /// A typed character filters the list (id or name, case-blind); the selection
+    /// stays on the same firmware if it survived, otherwise jumps to the first hit.
     pub fn filter_char(&mut self, c: char) {
-        if !c.is_alphanumeric() {
+        if !c.is_alphanumeric() && !matches!(c, ' ' | '-' | '_' | '.') {
             return;
         }
         self.filter.push(c.to_ascii_lowercase());
@@ -139,6 +190,14 @@ impl FwMenu {
         if self.filter.pop().is_none() {
             return;
         }
+        self.apply_filter();
+    }
+
+    pub fn filter_clear(&mut self) {
+        if self.filter.is_empty() {
+            return;
+        }
+        self.filter.clear();
         self.apply_filter();
     }
 
@@ -162,7 +221,7 @@ impl FwMenu {
             }
         }
         self.top = 0;
-        self.keep_visible(12);
+        self.keep_visible(VISIBLE);
     }
 
     /// Star / unstar the selected row; the new favorites list (to persist).
@@ -326,6 +385,62 @@ mod tests {
         assert!(
             m.sel() >= m.top() && m.sel() < m.top() + 2,
             "the view scrolled to keep it"
+        );
+    }
+
+    #[test]
+    fn search_accepts_id_punctuation_and_backspaces_it() {
+        let mut m = FwMenu::new(cat(), &[], vec![], None);
+        for c in "m-v".chars() {
+            m.filter_char(c);
+        }
+        assert_eq!(m.filter(), "m-v");
+        assert_eq!(m.rows().len(), 1);
+        assert_eq!(m.sel_id(), Some("felucca"), "label match");
+        m.filter_char(' ');
+        assert!(m.rows().is_empty(), "a trailing space narrows the search");
+        m.filter_back();
+        assert_eq!(m.rows().len(), 1, "backspace restores the match");
+    }
+
+    #[test]
+    fn on_screen_keyboard_hits_letters_digits_and_special_keys() {
+        let (mx, my) = (60, 30);
+        let cell = |col: usize, row: usize| {
+            (
+                mx + KEY_X + col * KEY_PITCH + KEY_W / 2,
+                my + KEY_Y + row * KEY_PITCH + KEY_H / 2,
+            )
+        };
+        assert_eq!(search_key_at(0, 0, mx, my), None, "outside the menu");
+        assert_eq!(
+            search_key_at(cell(0, 0).0, cell(0, 0).1, mx, my),
+            None,
+            "left margin of the letter rows is inert"
+        );
+        assert_eq!(
+            search_key_at(cell(1, 0).0, cell(1, 0).1, mx, my),
+            Some(SearchKey::Char('A'))
+        );
+        assert_eq!(
+            search_key_at(cell(13, 1).0, cell(13, 1).1, mx, my),
+            Some(SearchKey::Char('Z'))
+        );
+        assert_eq!(
+            search_key_at(cell(0, 2).0, cell(0, 2).1, mx, my),
+            Some(SearchKey::Char('0'))
+        );
+        assert_eq!(
+            search_key_at(cell(12, 2).0, cell(12, 2).1, mx, my),
+            Some(SearchKey::Char('.'))
+        );
+        assert_eq!(
+            search_key_at(cell(14, 2).0, cell(14, 2).1, mx, my),
+            Some(SearchKey::Backspace)
+        );
+        assert_eq!(
+            search_key_at(cell(15, 2).0, cell(15, 2).1, mx, my),
+            Some(SearchKey::Clear)
         );
     }
 

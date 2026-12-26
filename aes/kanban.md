@@ -2,7 +2,7 @@
 project: sdfm1
 created: 2026-12-23
 current_sprint: sprint-02
-current_ticket: T012
+current_ticket: T013
 ---
 
 # sdfm1 Kanban
@@ -34,6 +34,14 @@ Steam Deck FM-1 emulator based on `fm1-emu` (fork), with Deck-friendly controls 
       (`jstest`/`evtest`: Select 6, Start 7, Mode 8, L3 9, R3 10; triggers axes 2/5).
       Layout autodetect + pure button_at mapping + 3 unit tests; deployed, log confirms
       `Xpad layout`, window title shows `Anemoïa 2.4`. Physical R3/Start press pending user.
+- [ ] T013: Enlarged, searchable firmware menu + button LED anti-flicker
+      wip: larger high-contrast menu card (1160×760) with scale-3 left-aligned rows, live
+      search (physical keyboard + on-screen touch keyboard A–Z 0–9 -_. + BKSP/CLR),
+      star-column tap to favorite, X/Y yield to typing; LED flicker root-caused to
+      `LED_SEEN_S=0.04` fraction wobble amplified by `bright()` sqrt, fixed GUI-side with
+      a ~150 ms EMA (`panel::smooth_leds`, `LED_JUMP=0.05`) — SoC untouched. Version
+      bumped 0.7.0→0.7.1 so the Deck self-updater (T010) delivers it. Deploy + user
+      confirmation of anti-flicker/search pending.
 
 ## Sprint 01 (completed)
 - [x] T001: Fork baseline + Deck run + firmware manager (download/switch) MVP
